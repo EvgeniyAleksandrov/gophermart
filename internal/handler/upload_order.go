@@ -25,7 +25,7 @@ func NewUploadOrder(service OrderService, logger interfaces.Logger) *UploadOrder
 	}
 }
 
-// ServeHTTP reads a text number without a content-type or additional size limit.
+// ServeHTTP reads a text number without checking the content type.
 // The owner comes exclusively from the authenticated request context.
 func (h *UploadOrder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer r.Body.Close()
@@ -36,7 +36,8 @@ func (h *UploadOrder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	body, err := io.ReadAll(r.Body)
+	body := http.MaxBytesReader(w, r.Body, maxOrderBodyBytes)
+	data, err := io.ReadAll(body)
 	if err != nil {
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
@@ -45,7 +46,7 @@ func (h *UploadOrder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), httpOperationTimeout)
 	defer cancel()
 
-	created, err := h.service.Upload(ctx, userID, string(body))
+	created, err := h.service.Upload(ctx, userID, string(data))
 
 	switch {
 	case errors.Is(err, model.ErrEmptyOrderNumber):

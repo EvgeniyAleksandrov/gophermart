@@ -111,8 +111,16 @@ func TestUploadOrderInput(t *testing.T) {
 			body: "0",
 			code: http.StatusAccepted,
 		},
-		"no 64KiB limit": {
-			body: "1" + strings.Repeat("0", 65536) + "8",
+		"body at 64KiB limit": {
+			body: strings.Repeat(" ", 65534) + "18",
+			code: http.StatusAccepted,
+		},
+		"body over 64KiB limit": {
+			body: strings.Repeat(" ", 65535) + "18",
+			code: http.StatusBadRequest,
+		},
+		"long valid number under limit": {
+			body: "1" + strings.Repeat("0", 65533) + "9",
 			code: http.StatusAccepted,
 		},
 		"empty": {
