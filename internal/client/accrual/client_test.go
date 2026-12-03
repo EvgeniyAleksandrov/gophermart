@@ -15,6 +15,7 @@ import (
 	"github.com/EvgeniyAleksandrov/gophermart/internal/client/accrual"
 	"github.com/EvgeniyAleksandrov/gophermart/internal/model"
 	"github.com/EvgeniyAleksandrov/gophermart/internal/service/retry"
+	"github.com/EvgeniyAleksandrov/gophermart/internal/service/retry/checke"
 	"github.com/EvgeniyAleksandrov/gophermart/internal/service/retry/strategy"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -22,10 +23,11 @@ import (
 
 func TestClientFetch(t *testing.T) {
 	for name, tc := range map[string]struct {
-		code int
-		body string
-		want model.AccrualResult
-		err  error
+		code        int
+		body        string
+		want        model.AccrualResult
+		err         error
+		serverError bool
 	}{
 		"processed": {
 			body: `{"order":"18","status":"PROCESSED","accrual":12.345,"future":true}`,
@@ -92,7 +94,21 @@ func TestClientFetch(t *testing.T) {
 			err:  model.ErrAccrualNotRegistered,
 		},
 		"unavailable": {
-			code: 500,
+			code:        500,
+			err:         model.ErrAccrualUnavailable,
+			serverError: true,
+		},
+		"last server error": {
+			code:        599,
+			err:         model.ErrAccrualUnavailable,
+			serverError: true,
+		},
+		"before server errors": {
+			code: 499,
+			err:  model.ErrAccrualUnavailable,
+		},
+		"after server errors": {
+			code: 600,
 			err:  model.ErrAccrualUnavailable,
 		},
 		"unexpected code": {
@@ -120,6 +136,7 @@ func TestClientFetch(t *testing.T) {
 			require.Equal(t, 1, calls)
 			if tc.err != nil {
 				require.ErrorIs(t, err, tc.err)
+				require.Equal(t, tc.serverError, errors.Is(err, model.ErrAccrualServerError))
 				require.Zero(t, got)
 				return
 			}
@@ -200,9 +217,11 @@ func TestClientCancellationAndTimeout(t *testing.T) {
 	_, err = client.Fetch(context.Background(), "18")
 	require.ErrorIs(t, err, model.ErrAccrualUnavailable)
 	require.True(t, errors.Is(err, context.DeadlineExceeded))
+	require.False(t, errors.Is(err, model.ErrAccrualServerError))
 	server.Close()
 	_, err = client.Fetch(context.Background(), "18")
 	require.ErrorIs(t, err, model.ErrAccrualUnavailable)
+	require.False(t, errors.Is(err, model.ErrAccrualServerError))
 }
 
 type trackedBody struct {
@@ -255,6 +274,7 @@ func TestClientClosesBody(t *testing.T) {
 			require.True(t, body.closed)
 			if tc.closeErr != nil {
 				require.ErrorIs(t, err, tc.closeErr)
+				require.False(t, errors.Is(err, model.ErrAccrualServerError))
 				require.Zero(t, got)
 			}
 		})
@@ -263,7 +283,7 @@ func TestClientClosesBody(t *testing.T) {
 
 func oneAttempt(t *testing.T) *retry.Retryer {
 	t.Helper()
-	policy, err := strategy.NewExponential(1, 0, time.Second, strategy.NewSQLState(nil))
+	policy, err := strategy.NewExponential(1, 0, time.Second, checke.NewSQLState(nil))
 	require.NoError(t, err)
 
 	return retry.NewRetryer(policy)
@@ -364,4 +384,205 @@ func TestClientStopsOnUnmatchedResponseAfterRateLimit(t *testing.T) {
 	require.ErrorIs(t, err, model.ErrAccrualUnavailable)
 	require.Zero(t, result)
 	require.Equal(t, 2, calls)
+}
+
+type compositeStep struct {
+	status      int
+	retryAfter  string
+	body        string
+	delayBefore time.Duration
+	doErr       error
+	closeErr    error
+}
+
+func compositeRetryer(t *testing.T) *retry.Retryer {
+	t.Helper()
+	serverErrors, err := strategy.NewExponential(
+		3,
+		200*time.Millisecond,
+		time.Second,
+		checke.NewAccrualServerError(),
+	)
+	require.NoError(t, err)
+
+	return retry.NewRetryer(strategy.NewComposite(strategy.NewRateLimit(), serverErrors))
+}
+
+func TestClientCompositeRetries(t *testing.T) {
+	closeFailure := errors.New("close failed")
+	networkFailure := errors.New("network failed")
+	processed := model.AccrualResult{
+		Number:  "18",
+		Status:  model.AccrualProcessed,
+		Accrual: 1235,
+	}
+
+	for name, tc := range map[string]struct {
+		steps       []compositeStep
+		want        model.AccrualResult
+		wantErr     error
+		cause       error
+		serverError bool
+	}{
+		"server errors then success": {
+			steps: []compositeStep{
+				{status: 500},
+				{status: 599, delayBefore: 200 * time.Millisecond},
+				{status: 200, body: `{"order":"18","status":"PROCESSED","accrual":12.345}`, delayBefore: 600 * time.Millisecond},
+			},
+			want: processed,
+		},
+		"server errors exhausted": {
+			steps: []compositeStep{
+				{status: 500},
+				{status: 500, delayBefore: 200 * time.Millisecond},
+				{status: 500, delayBefore: 600 * time.Millisecond},
+			},
+			wantErr:     model.ErrAccrualUnavailable,
+			serverError: true,
+		},
+		"rate limit then server error": {
+			steps: []compositeStep{
+				{status: 429, retryAfter: "20"},
+				{status: 500, delayBefore: 20 * time.Second},
+				{status: 200, body: `{"order":"18","status":"PROCESSED","accrual":12.345}`, delayBefore: 20*time.Second + 400*time.Millisecond},
+			},
+			want: processed,
+		},
+		"rate limits consume server attempt budget": {
+			steps: []compositeStep{
+				{status: 429, retryAfter: "0"},
+				{status: 429, retryAfter: "0"},
+				{status: 500},
+			},
+			wantErr:     model.ErrAccrualUnavailable,
+			serverError: true,
+		},
+		"rate limits exceed server attempt budget": {
+			steps: []compositeStep{
+				{status: 429, retryAfter: "0"},
+				{status: 429, retryAfter: "0"},
+				{status: 429, retryAfter: "0"},
+				{status: 429, retryAfter: "0"},
+				{status: 200, body: `{"order":"18","status":"PROCESSED","accrual":12.345}`},
+			},
+			want: processed,
+		},
+		"not registered does not retry": {
+			steps:   []compositeStep{{status: 204}},
+			wantErr: model.ErrAccrualNotRegistered,
+		},
+		"unexpected status does not retry": {
+			steps:   []compositeStep{{status: 403}},
+			wantErr: model.ErrAccrualUnavailable,
+		},
+		"invalid response does not retry": {
+			steps:   []compositeStep{{status: 200, body: "{"}},
+			wantErr: model.ErrAccrualInvalidResponse,
+		},
+		"network error does not retry": {
+			steps:   []compositeStep{{doErr: networkFailure}},
+			wantErr: model.ErrAccrualUnavailable,
+			cause:   networkFailure,
+		},
+		"request timeout does not retry": {
+			steps:   []compositeStep{{doErr: context.DeadlineExceeded}},
+			wantErr: model.ErrAccrualUnavailable,
+			cause:   context.DeadlineExceeded,
+		},
+		"close error does not retry": {
+			steps: []compositeStep{{
+				status:   200,
+				body:     `{"order":"18","status":"PROCESSED","accrual":12.345}`,
+				closeErr: closeFailure,
+			}},
+			wantErr: model.ErrAccrualUnavailable,
+			cause:   closeFailure,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				doer := NewMockHTTPDoer(gomock.NewController(t))
+				started := time.Now()
+				calls := 0
+				var previousRequest *http.Request
+				var previousBody *trackedBody
+
+				doer.EXPECT().Do(gomock.Any()).Times(len(tc.steps)).
+					DoAndReturn(func(request *http.Request) (*http.Response, error) {
+						step := tc.steps[calls]
+						calls++
+						require.Equal(t, step.delayBefore, time.Since(started))
+						if previousRequest != nil {
+							require.NotSame(t, previousRequest, request)
+							require.True(t, previousBody.closed)
+						}
+						previousRequest = request
+						previousBody = nil
+
+						if step.doErr != nil {
+							return nil, step.doErr
+						}
+
+						body := &trackedBody{Reader: strings.NewReader(step.body), closeErr: step.closeErr}
+						previousBody = body
+						header := make(http.Header)
+						if step.retryAfter != "" {
+							header.Set("Retry-After", step.retryAfter)
+						}
+
+						return &http.Response{StatusCode: step.status, Header: header, Body: body}, nil
+					})
+
+				client := accrual.NewClient("http://accrual.test", doer, compositeRetryer(t))
+				result, err := client.Fetch(context.Background(), "18")
+				require.Equal(t, len(tc.steps), calls)
+				if previousBody != nil {
+					require.True(t, previousBody.closed)
+				}
+				require.Equal(t, tc.serverError, errors.Is(err, model.ErrAccrualServerError))
+				if tc.wantErr != nil {
+					require.ErrorIs(t, err, tc.wantErr)
+					require.Zero(t, result)
+					if tc.cause != nil {
+						require.ErrorIs(t, err, tc.cause)
+					}
+					return
+				}
+
+				require.NoError(t, err)
+				require.Equal(t, tc.want, result)
+			})
+		})
+	}
+}
+
+func TestClientCompositeCancellationDuringBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		doer := NewMockHTTPDoer(gomock.NewController(t))
+		body := &trackedBody{Reader: strings.NewReader("")}
+		doer.EXPECT().Do(gomock.Any()).Return(
+			&http.Response{
+				StatusCode: 500,
+				Header:     make(http.Header),
+				Body:       body,
+			},
+			nil,
+		)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		client := accrual.NewClient("http://accrual.test", doer, compositeRetryer(t))
+		done := make(chan error, 1)
+		go func() {
+			result, err := client.Fetch(ctx, "18")
+			require.Zero(t, result)
+			done <- err
+		}()
+
+		synctest.Wait()
+		require.True(t, body.closed)
+		cancel()
+		require.ErrorIs(t, <-done, context.Canceled)
+	})
 }

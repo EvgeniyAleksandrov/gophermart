@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/EvgeniyAleksandrov/gophermart/internal/service/retry/checke"
 	"github.com/EvgeniyAleksandrov/gophermart/internal/service/retry/strategy"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
@@ -18,7 +19,7 @@ func TestExponentialNext(t *testing.T) {
 		5,
 		time.Second,
 		10*time.Second,
-		strategy.NewSQLState([]string{"40001", "40P01"}),
+		checke.NewSQLState([]string{"40001", "40P01"}),
 	)
 	require.NoError(t, err)
 
@@ -80,7 +81,7 @@ func TestExponentialNext(t *testing.T) {
 }
 
 func TestExponentialBounds(t *testing.T) {
-	checker := strategy.NewSQLState([]string{"40001"})
+	checker := checke.NewSQLState([]string{"40001"})
 	failure := &pgconn.PgError{Code: "40001"}
 
 	for name, tc := range map[string]struct {
@@ -126,17 +127,17 @@ func TestExponentialConfiguration(t *testing.T) {
 	}{
 		"attempts": {
 			cap:     time.Second,
-			checker: strategy.NewSQLState(nil),
+			checker: checke.NewSQLState(nil),
 		},
 		"negative initial": {
 			attempts: 1,
 			initial:  -1,
 			cap:      time.Second,
-			checker:  strategy.NewSQLState(nil),
+			checker:  checke.NewSQLState(nil),
 		},
 		"zero cap": {
 			attempts: 1,
-			checker:  strategy.NewSQLState(nil),
+			checker:  checke.NewSQLState(nil),
 		},
 		"nil checker": {
 			attempts: 1,

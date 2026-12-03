@@ -12,6 +12,7 @@ import (
 	"github.com/EvgeniyAleksandrov/gophermart/internal/model"
 	"github.com/EvgeniyAleksandrov/gophermart/internal/repository/postgres"
 	"github.com/EvgeniyAleksandrov/gophermart/internal/service/retry"
+	"github.com/EvgeniyAleksandrov/gophermart/internal/service/retry/checke"
 	"github.com/EvgeniyAleksandrov/gophermart/internal/service/retry/strategy"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
@@ -305,7 +306,7 @@ func TestAddUserUnknownCommitCannotReplayEvenWhenMatched(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"id", "login", "password_hash"}).AddRow(1, "Alice", "hash"))
 	mock.ExpectExec(regexp.QuoteMeta(insertBalanceSQL)).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit().WillReturnError(failure)
-	policy, err := strategy.NewExponential(5, 0, time.Second, strategy.NewSQLState([]string{"08006"}))
+	policy, err := strategy.NewExponential(5, 0, time.Second, checke.NewSQLState([]string{"08006"}))
 	require.NoError(t, err)
 	user, err := postgres.NewDBStorage(db, retry.NewRetryer(policy)).
 		AddUser(context.Background(), "Alice", "hash")

@@ -103,6 +103,10 @@ func (c *Client) fetch(ctx context.Context, number string) (result model.Accrual
 		return model.AccrualResult{}, &model.RateLimitError{RetryAfter: c.retryAfter(response.Header.Get("Retry-After"))}
 	case http.StatusOK:
 	default:
+		if response.StatusCode >= 500 && response.StatusCode <= 599 {
+			return model.AccrualResult{}, errors.Join(model.ErrAccrualUnavailable, model.ErrAccrualServerError)
+		}
+
 		return model.AccrualResult{}, model.ErrAccrualUnavailable
 	}
 

@@ -1,4 +1,5 @@
-package strategy
+// Package checke provides error matchers for retry strategies.
+package checke
 
 import "errors"
 

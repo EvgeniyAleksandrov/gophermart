@@ -1,4 +1,4 @@
-// Package strategy provides error classification and delay policies for retry.
+// Package strategy provides delay and composition policies for retry.
 package strategy
 
 import (

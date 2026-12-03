@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/EvgeniyAleksandrov/gophermart/internal/service/retry"
+	"github.com/EvgeniyAleksandrov/gophermart/internal/service/retry/checke"
 	"github.com/EvgeniyAleksandrov/gophermart/internal/service/retry/strategy"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
@@ -47,7 +48,7 @@ func TestRetryerDo(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			policy, err := strategy.NewExponential(5, 0, time.Second, strategy.NewSQLState([]string{"40001"}))
+			policy, err := strategy.NewExponential(5, 0, time.Second, checke.NewSQLState([]string{"40001"}))
 			require.NoError(t, err)
 			calls := 0
 			err = retry.NewRetryer(policy).Do(context.Background(), func() error {
@@ -190,7 +191,7 @@ func TestRetryerWaitsAndReturnsLastError(t *testing.T) {
 }
 
 func TestRetryerConcurrentCallsHaveSeparateBudgets(t *testing.T) {
-	policy, err := strategy.NewExponential(5, 0, time.Second, strategy.NewSQLState([]string{"40001"}))
+	policy, err := strategy.NewExponential(5, 0, time.Second, checke.NewSQLState([]string{"40001"}))
 	require.NoError(t, err)
 	runner := retry.NewRetryer(policy)
 	var group sync.WaitGroup

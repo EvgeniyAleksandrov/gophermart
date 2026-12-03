@@ -13,6 +13,7 @@ import (
 	"github.com/EvgeniyAleksandrov/gophermart/internal/model"
 	"github.com/EvgeniyAleksandrov/gophermart/internal/repository/postgres"
 	"github.com/EvgeniyAleksandrov/gophermart/internal/service/retry"
+	"github.com/EvgeniyAleksandrov/gophermart/internal/service/retry/checke"
 	"github.com/EvgeniyAleksandrov/gophermart/internal/service/retry/strategy"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
@@ -295,7 +296,7 @@ func TestAddOrderUnknownOutcomeCannotReplayEvenWhenMatched(t *testing.T) {
 
 	failure := &pgconn.PgError{Code: "08006", Message: "lost acknowledgement"}
 	mock.ExpectQuery("INSERT INTO public.gophermart_orders").WillReturnError(failure)
-	policy, err := strategy.NewExponential(5, 0, time.Second, strategy.NewSQLState([]string{"08006"}))
+	policy, err := strategy.NewExponential(5, 0, time.Second, checke.NewSQLState([]string{"08006"}))
 	require.NoError(t, err)
 	created, err := postgres.NewDBStorage(db, retry.NewRetryer(policy)).
 		AddOrder(context.Background(), 7, "18")

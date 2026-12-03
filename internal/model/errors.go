@@ -14,6 +14,8 @@ var (
 	ErrAccrualNotRegistered = errors.New("accrual order not registered")
 	// ErrAccrualUnavailable means an external request failed temporarily.
 	ErrAccrualUnavailable = errors.New("accrual unavailable")
+	// ErrAccrualServerError marks an HTTP 5xx response eligible for limited retries.
+	ErrAccrualServerError = errors.New("accrual server error")
 	// ErrAccrualInvalidResponse means the external response cannot be applied.
 	ErrAccrualInvalidResponse = errors.New("invalid accrual response")
 	// ErrBalanceNotFound indicates a missing mandatory balance row.
