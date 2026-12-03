@@ -1,4 +1,4 @@
-package config
+package validation
 
 import (
 	"fmt"
@@ -9,17 +9,21 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/EvgeniyAleksandrov/gophermart/internal/config"
 	"github.com/jackc/pgx/v5"
 )
 
-type Validator struct {
+// ConfigValidator checks application settings without mutating them.
+type ConfigValidator struct {
 }
 
-func NewValidator() *Validator {
-	return &Validator{}
+// NewConfigValidator creates an application configuration validator.
+func NewConfigValidator() *ConfigValidator {
+	return &ConfigValidator{}
 }
 
-func (v *Validator) Validate(cfg *Config) error {
+// Validate returns the first configuration validation error.
+func (v *ConfigValidator) Validate(cfg *config.Config) error {
 	if cfg == nil {
 		return ErrConfigNil
 	}
@@ -36,14 +40,14 @@ func (v *Validator) Validate(cfg *Config) error {
 		return fmt.Errorf("validate accrual address: %w", err)
 	}
 
-	if len(cfg.JWTSecret) < MinJWTSecretBytes {
-		return fmt.Errorf("validate JWT secret: %w", ErrJWTSecretTooShort)
+	if len(cfg.JWTSecret) < config.MinJWTSecretBytes {
+		return fmt.Errorf("validate JWT secret: %w", config.ErrJWTSecretTooShort)
 	}
 
 	return nil
 }
 
-func (v *Validator) validatePort(port string) error {
+func (v *ConfigValidator) validatePort(port string) error {
 	if port == "" {
 		return ErrPortEmpty
 	}
@@ -60,7 +64,7 @@ func (v *Validator) validatePort(port string) error {
 	return nil
 }
 
-func (v *Validator) validateRunAddress(address string) error {
+func (v *ConfigValidator) validateRunAddress(address string) error {
 	if address == "" {
 		return ErrRunAddressEmpty
 	}
@@ -89,7 +93,7 @@ func (v *Validator) validateRunAddress(address string) error {
 	return nil
 }
 
-func (v *Validator) validateRunHost(address, host string) error {
+func (v *ConfigValidator) validateRunHost(address, host string) error {
 	if strings.HasPrefix(address, "[") {
 		return v.validateIPv6(host, ErrRunAddressInvalidIP)
 	}
@@ -101,7 +105,7 @@ func (v *Validator) validateRunHost(address, host string) error {
 	return nil
 }
 
-func (v *Validator) validateIPv6(host string, invalidErr error) error {
+func (v *ConfigValidator) validateIPv6(host string, invalidErr error) error {
 	ip, err := netip.ParseAddr(host)
 	if err != nil || !ip.Is6() {
 		return invalidErr
@@ -110,7 +114,7 @@ func (v *Validator) validateIPv6(host string, invalidErr error) error {
 	return nil
 }
 
-func (v *Validator) validateDatabaseURI(dsn string) error {
+func (v *ConfigValidator) validateDatabaseURI(dsn string) error {
 	if strings.TrimSpace(dsn) == "" {
 		return ErrDatabaseURIEmpty
 	}
@@ -126,7 +130,7 @@ func (v *Validator) validateDatabaseURI(dsn string) error {
 	return nil
 }
 
-func (v *Validator) validateDatabaseScheme(dsn string) error {
+func (v *ConfigValidator) validateDatabaseScheme(dsn string) error {
 	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
 		return nil
 	}
@@ -139,7 +143,7 @@ func (v *Validator) validateDatabaseScheme(dsn string) error {
 	return nil
 }
 
-func (v *Validator) validateAccrualAddress(address string) error {
+func (v *ConfigValidator) validateAccrualAddress(address string) error {
 	if address == "" {
 		return ErrAccrualAddressEmpty
 	}
@@ -192,7 +196,7 @@ func (v *Validator) validateAccrualAddress(address string) error {
 	return nil
 }
 
-func (v *Validator) validateAccrualHost(u *url.URL) error {
+func (v *ConfigValidator) validateAccrualHost(u *url.URL) error {
 	switch {
 	case strings.HasPrefix(u.Host, "["):
 		return v.validateIPv6(u.Hostname(), ErrAccrualInvalidIP)
@@ -203,7 +207,7 @@ func (v *Validator) validateAccrualHost(u *url.URL) error {
 	}
 }
 
-func (v *Validator) validateAccrualPort(u *url.URL) error {
+func (v *ConfigValidator) validateAccrualPort(u *url.URL) error {
 	if strings.HasSuffix(u.Host, ":") {
 		return ErrPortEmpty
 	}

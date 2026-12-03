@@ -11,11 +11,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const testDSN = "host=localhost port=5432 user=postgres password=test-secret dbname=gophermart sslmode=disable"
+
 func TestLoadConfig(t *testing.T) {
 	testCases := map[string]struct {
 		environment map[string]string
 		args        []string
 		wantAddress string
+		wantAccrual string
 		wantError   bool
 	}{
 		"defaults": {
@@ -24,10 +27,12 @@ func TestLoadConfig(t *testing.T) {
 				"ACCRUAL_SYSTEM_ADDRESS": "http://localhost:8081/",
 			},
 			wantAddress: ":8080",
+			wantAccrual: "http://localhost:8081/",
 		},
 		"flags only": {
 			args:        []string{"-a", ":8090", "-d", testDSN, "-r", "http://localhost:8081/"},
 			wantAddress: ":8090",
+			wantAccrual: "http://localhost:8081/",
 		},
 		"environment address": {
 			environment: map[string]string{
@@ -36,6 +41,7 @@ func TestLoadConfig(t *testing.T) {
 				"ACCRUAL_SYSTEM_ADDRESS": "http://localhost:8081",
 			},
 			wantAddress: ":8091",
+			wantAccrual: "http://localhost:8081",
 		},
 		"flags override invalid environment": {
 			environment: map[string]string{
@@ -45,6 +51,7 @@ func TestLoadConfig(t *testing.T) {
 			},
 			args:        []string{"-a", ":8090", "-d", testDSN, "-r", "http://localhost:8081"},
 			wantAddress: ":8090",
+			wantAccrual: "http://localhost:8081",
 		},
 		"empty flag": {
 			environment: map[string]string{
@@ -52,8 +59,8 @@ func TestLoadConfig(t *testing.T) {
 				"DATABASE_URI":           testDSN,
 				"ACCRUAL_SYSTEM_ADDRESS": "http://localhost:8081",
 			},
-			args:      []string{"-a="},
-			wantError: true,
+			args:        []string{"-a="},
+			wantAccrual: "http://localhost:8081",
 		},
 		"empty environment": {
 			environment: map[string]string{
@@ -61,15 +68,7 @@ func TestLoadConfig(t *testing.T) {
 				"DATABASE_URI":           testDSN,
 				"ACCRUAL_SYSTEM_ADDRESS": "http://localhost:8081",
 			},
-			wantError: true,
-		},
-		"missing database": {
-			args:      []string{"-r", "http://localhost:8081"},
-			wantError: true,
-		},
-		"missing accrual": {
-			args:      []string{"-d", testDSN},
-			wantError: true,
+			wantAccrual: "http://localhost:8081",
 		},
 		"positional": {
 			args:      []string{"test-secret"},
@@ -91,7 +90,7 @@ func TestLoadConfig(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tc.wantAddress, cfg.RunAddress)
 			require.Equal(t, testDSN, cfg.DatabaseURI)
-			require.Equal(t, "http://localhost:8081", cfg.AccrualSystemAddress)
+			require.Equal(t, tc.wantAccrual, cfg.AccrualSystemAddress)
 		})
 	}
 }
@@ -123,18 +122,16 @@ func setConfigProcess(t *testing.T, environment map[string]string, args []string
 
 func TestLoadConfigJWTSecret(t *testing.T) {
 	tests := map[string]struct {
-		provided  bool
-		secret    string
-		wantError bool
+		provided bool
+		secret   string
 	}{
 		"absent": {},
 		"empty": {
 			provided: true,
 		},
 		"31 bytes": {
-			provided:  true,
-			secret:    strings.Repeat("a", 31),
-			wantError: true,
+			provided: true,
+			secret:   strings.Repeat("a", 31),
 		},
 		"32 bytes": {
 			provided: true,
@@ -163,15 +160,6 @@ func TestLoadConfigJWTSecret(t *testing.T) {
 			setConfigProcess(t, environment, nil)
 
 			cfg, err := config.LoadConfig()
-			if tc.wantError {
-				require.ErrorIs(t, err, config.ErrJWTSecretTooShort)
-				if tc.secret != "" {
-					require.NotContains(t, err.Error(), tc.secret)
-				}
-
-				return
-			}
-
 			require.NoError(t, err)
 			if tc.secret == "" {
 				require.Len(t, cfg.JWTSecret, config.MinJWTSecretBytes)

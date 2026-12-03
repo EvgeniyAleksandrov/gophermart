@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
 
 	"github.com/caarlos0/env/v11"
 )
@@ -24,7 +23,7 @@ type Config struct {
 }
 
 // LoadConfig reads process environment and arguments, applies explicit flags over
-// environment values, prepares a random JWT secret when empty, and validates the result. Call once at process startup.
+// environment values, and prepares a random JWT secret when empty. Call once at process startup.
 // The global flag parser handles help and exits on malformed flags before returning.
 func LoadConfig() (*Config, error) {
 	cfg := &Config{}
@@ -60,12 +59,6 @@ func LoadConfig() (*Config, error) {
 
 		cfg.JWTSecret = string(key)
 	}
-
-	if err := NewValidator().Validate(cfg); err != nil {
-		return nil, fmt.Errorf("validate config: %w", err)
-	}
-
-	cfg.AccrualSystemAddress = strings.TrimSuffix(cfg.AccrualSystemAddress, "/")
 
 	return cfg, nil
 }

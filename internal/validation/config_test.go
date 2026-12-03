@@ -1,9 +1,10 @@
-package config_test
+package validation_test
 
 import (
 	"testing"
 
 	"github.com/EvgeniyAleksandrov/gophermart/internal/config"
+	"github.com/EvgeniyAleksandrov/gophermart/internal/validation"
 
 	"github.com/stretchr/testify/require"
 )
@@ -126,6 +127,11 @@ func TestValidator(t *testing.T) {
 			value: "https://example.org/",
 			valid: true,
 		},
+		"double slash": {
+			field: "accrual",
+			value: "https://example.org//",
+			valid: false,
+		},
 		"ipv6 url": {
 			field: "accrual",
 			value: "http://[::1]:8081/",
@@ -216,7 +222,7 @@ func TestValidator(t *testing.T) {
 				cfg.AccrualSystemAddress = tc.value
 			}
 
-			err := config.NewValidator().Validate(&cfg)
+			err := validation.NewConfigValidator().Validate(&cfg)
 
 			if !tc.valid {
 				require.Error(t, err)
@@ -235,125 +241,130 @@ func TestValidatorErrorReasons(t *testing.T) {
 		value string
 		want  error
 	}{
+		"short JWT": {
+			field: "jwt",
+			value: "short",
+			want:  config.ErrJWTSecretTooShort,
+		},
 		"empty run": {
 			field: "run",
 			value: "",
-			want:  config.ErrRunAddressEmpty,
+			want:  validation.ErrRunAddressEmpty,
 		},
 		"run whitespace": {
 			field: "run",
 			value: " :80",
-			want:  config.ErrRunAddressWhitespace,
+			want:  validation.ErrRunAddressWhitespace,
 		},
 		"run syntax": {
 			field: "run",
 			value: "http://localhost:80",
-			want:  config.ErrRunAddressFormat,
+			want:  validation.ErrRunAddressFormat,
 		},
 		"run IP": {
 			field: "run",
 			value: "[xyz]:80",
-			want:  config.ErrRunAddressInvalidIP,
+			want:  validation.ErrRunAddressInvalidIP,
 		},
 		"port empty": {
 			field: "run",
 			value: "localhost:",
-			want:  config.ErrPortEmpty,
+			want:  validation.ErrPortEmpty,
 		},
 		"port text": {
 			field: "run",
 			value: "localhost:x",
-			want:  config.ErrPortNotNumeric,
+			want:  validation.ErrPortNotNumeric,
 		},
 		"port range": {
 			field: "run",
 			value: "localhost:65536",
-			want:  config.ErrPortOutOfRange,
+			want:  validation.ErrPortOutOfRange,
 		},
 		"port overflow": {
 			field: "run",
 			value: "localhost:999999999999999999999999",
-			want:  config.ErrPortOutOfRange,
+			want:  validation.ErrPortOutOfRange,
 		},
 		"empty db": {
 			field: "db",
 			value: " ",
-			want:  config.ErrDatabaseURIEmpty,
+			want:  validation.ErrDatabaseURIEmpty,
 		},
 		"db scheme": {
 			field: "db",
 			value: "https://localhost",
-			want:  config.ErrDatabaseSchemeUnsupported,
+			want:  validation.ErrDatabaseSchemeUnsupported,
 		},
 		"db syntax": {
 			field: "db",
 			value: "password='secret",
-			want:  config.ErrDatabaseURIInvalid,
+			want:  validation.ErrDatabaseURIInvalid,
 		},
 		"db sslmode": {
 			field: "db",
 			value: testDSN + " sslmode=bad",
-			want:  config.ErrDatabaseURIInvalid,
+			want:  validation.ErrDatabaseURIInvalid,
 		},
 		"empty accrual": {
 			field: "accrual",
 			value: "",
-			want:  config.ErrAccrualAddressEmpty,
+			want:  validation.ErrAccrualAddressEmpty,
 		},
 		"accrual syntax": {
 			field: "accrual",
 			value: "http://secret%zz",
-			want:  config.ErrAccrualAddressInvalid,
+			want:  validation.ErrAccrualAddressInvalid,
 		},
 		"accrual scheme": {
 			field: "accrual",
 			value: "ftp://localhost",
-			want:  config.ErrAccrualScheme,
+			want:  validation.ErrAccrualScheme,
 		},
 		"accrual host": {
 			field: "accrual",
 			value: "http:///",
-			want:  config.ErrAccrualHostEmpty,
+			want:  validation.ErrAccrualHostEmpty,
 		},
 		"accrual credentials": {
 			field: "accrual",
 			value: "http://u:secret@localhost",
-			want:  config.ErrAccrualCredentials,
+			want:  validation.ErrAccrualCredentials,
 		},
 		"accrual path": {
 			field: "accrual",
 			value: "http://localhost/api",
-			want:  config.ErrAccrualPath,
+			want:  validation.ErrAccrualPath,
 		},
 		"accrual query": {
 			field: "accrual",
 			value: "http://localhost?",
-			want:  config.ErrAccrualQuery,
+			want:  validation.ErrAccrualQuery,
 		},
 		"accrual fragment": {
 			field: "accrual",
 			value: "http://localhost#",
-			want:  config.ErrAccrualFragment,
+			want:  validation.ErrAccrualFragment,
 		},
 		"accrual whitespace": {
 			field: "accrual",
 			value: " http://localhost",
-			want:  config.ErrAccrualWhitespace,
+			want:  validation.ErrAccrualWhitespace,
 		},
 		"accrual IP": {
 			field: "accrual",
 			value: "http://[xyz]",
-			want:  config.ErrAccrualAddressInvalid,
+			want:  validation.ErrAccrualAddressInvalid,
 		},
 		"accrual port": {
 			field: "accrual",
 			value: "http://localhost:",
-			want:  config.ErrPortEmpty,
+			want:  validation.ErrPortEmpty,
 		},
 		"accrual port range": {
 			field: "accrual",
 			value: "http://localhost:65536",
-			want:  config.ErrPortOutOfRange,
+			want:  validation.ErrPortOutOfRange,
 		},
 	}
 
@@ -373,16 +384,22 @@ func TestValidatorErrorReasons(t *testing.T) {
 				cfg.DatabaseURI = tc.value
 			case "accrual":
 				cfg.AccrualSystemAddress = tc.value
+			case "jwt":
+				cfg.JWTSecret = tc.value
 			}
 
-			err := config.NewValidator().Validate(cfg)
+			err := validation.NewConfigValidator().Validate(cfg)
 			require.ErrorIs(t, err, tc.want)
+			if tc.field == "jwt" {
+				require.NotContains(t, err.Error(), tc.value)
+				return
+			}
 			require.NotContains(t, err.Error(), "secret")
 		})
 	}
 
-	require.ErrorIs(t, config.NewValidator().Validate(nil), config.ErrConfigNil)
+	require.ErrorIs(t, validation.NewConfigValidator().Validate(nil), validation.ErrConfigNil)
 	cfg := &config.Config{RunAddress: ":65536"}
-	err := config.NewValidator().Validate(cfg)
+	err := validation.NewConfigValidator().Validate(cfg)
 	require.EqualError(t, err, "validate run address: validate port: port must be between 1 and 65535")
 }

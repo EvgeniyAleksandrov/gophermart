@@ -21,6 +21,7 @@ import (
 	"github.com/EvgeniyAleksandrov/gophermart/internal/service/retry"
 	"github.com/EvgeniyAleksandrov/gophermart/internal/service/retry/checke"
 	"github.com/EvgeniyAleksandrov/gophermart/internal/service/retry/strategy"
+	"github.com/EvgeniyAleksandrov/gophermart/internal/validation"
 	"github.com/EvgeniyAleksandrov/gophermart/internal/worker"
 	"github.com/EvgeniyAleksandrov/gophermart/migrations"
 )
@@ -35,12 +36,12 @@ const (
 	accrualRequestTimeout    = 10 * time.Second
 )
 
-// BuildApp assembles an application using validated configuration and a logger.
+// BuildApp validates configuration and assembles an application with a logger.
 // It prepares storage before returning; storage setup failures close the pool.
 // One signing key and token manager are shared by all authentication requests.
 func BuildApp(cfg *config.Config, logger interfaces.Logger) (*app.App, error) {
-	if cfg == nil {
-		return nil, errors.New("build app: configuration is nil")
+	if err := validation.NewConfigValidator().Validate(cfg); err != nil {
+		return nil, fmt.Errorf("validate config: %w", err)
 	}
 
 	if logger == nil {
