@@ -158,6 +158,7 @@ func BuildApp(cfg *config.Config, logger interfaces.Logger) (*app.App, error) {
 		cfg.AccrualSystemAddress,
 		&http.Client{Timeout: accrualRequestTimeout},
 		accrualRetryer,
+		logger,
 	)
 	processor := service.NewAccrual(storage, client)
 	background := worker.NewAccrual(processor, logger)

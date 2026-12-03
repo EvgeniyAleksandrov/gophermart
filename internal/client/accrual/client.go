@@ -19,6 +19,7 @@ import (
 	"github.com/EvgeniyAleksandrov/gophermart/internal/dto"
 	"github.com/EvgeniyAleksandrov/gophermart/internal/interfaces"
 	"github.com/EvgeniyAleksandrov/gophermart/internal/model"
+	"go.uber.org/zap"
 )
 
 const accrualRateLimitFallback = 20 * time.Second
@@ -33,14 +34,16 @@ type Client struct {
 	http    HTTPDoer
 	parser  *AmountParser
 	retryer interfaces.Retryer
+	logger  interfaces.Logger
 }
 
-func NewClient(baseURL string, client HTTPDoer, retryer interfaces.Retryer) *Client {
+func NewClient(baseURL string, client HTTPDoer, retryer interfaces.Retryer, logger interfaces.Logger) *Client {
 	return &Client{
 		baseURL: strings.TrimRight(baseURL, "/"),
 		http:    client,
 		parser:  NewAmountParser(),
 		retryer: retryer,
+		logger:  logger,
 	}
 }
 
@@ -164,14 +167,24 @@ func (c *Client) retryAfter(raw string) time.Duration {
 
 	for _, digit := range raw {
 		if digit < '0' || digit > '9' {
-			return accrualRateLimitFallback
+			return c.invalidRetryAfter(raw)
 		}
 	}
 
 	seconds, err := strconv.ParseUint(raw, 10, 64)
 	if err != nil || seconds > uint64(math.MaxInt64/int64(time.Second)) {
-		return accrualRateLimitFallback
+		return c.invalidRetryAfter(raw)
 	}
 
 	return time.Duration(seconds) * time.Second
+}
+
+func (c *Client) invalidRetryAfter(raw string) time.Duration {
+	c.logger.Warn(
+		"invalid accrual Retry-After header; using fallback",
+		zap.String("retry_after", raw),
+		zap.Duration("fallback", accrualRateLimitFallback),
+	)
+
+	return accrualRateLimitFallback
 }

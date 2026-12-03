@@ -181,7 +181,7 @@ func TestAccrualRateLimitKeepsQueueOnSameOrder(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := accrual.NewClient(server.URL, server.Client(), retry.NewRetryer(strategy.NewRateLimit()))
+	client := accrual.NewClient(server.URL, server.Client(), retry.NewRetryer(strategy.NewRateLimit()), zap.NewNop())
 	processor := service.NewAccrual(storage, client)
 	require.NoError(t, worker.NewAccrual(processor, zap.NewNop()).Run(ctx))
 	require.Equal(t, []string{"/api/orders/18", "/api/orders/18", "/api/orders/18", "/api/orders/26"}, paths)

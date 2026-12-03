@@ -19,6 +19,8 @@ import (
 	"github.com/EvgeniyAleksandrov/gophermart/internal/service/retry/strategy"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 func TestClientFetch(t *testing.T) {
@@ -131,7 +133,7 @@ func TestClientFetch(t *testing.T) {
 			}))
 			defer server.Close()
 
-			got, err := accrual.NewClient(server.URL+"/", server.Client(), oneAttempt(t)).
+			got, err := accrual.NewClient(server.URL+"/", server.Client(), oneAttempt(t), zap.NewNop()).
 				Fetch(context.Background(), "18")
 			require.Equal(t, 1, calls)
 			if tc.err != nil {
@@ -149,8 +151,10 @@ func TestClientFetch(t *testing.T) {
 
 func TestClientRateLimit(t *testing.T) {
 	for name, tc := range map[string]struct {
-		header string
-		want   time.Duration
+		header     string
+		omitHeader bool
+		want       time.Duration
+		wantWarn   bool
 	}{
 		"zero": {
 			header: "0",
@@ -164,40 +168,63 @@ func TestClientRateLimit(t *testing.T) {
 			want:   time.Minute,
 		},
 		"missing": {
+			omitHeader: true,
+			want:       20 * time.Second,
+		},
+		"empty": {
 			want: 20 * time.Second,
 		},
 		"negative": {
-			header: "-1",
-			want:   20 * time.Second,
+			header:   "-1",
+			want:     20 * time.Second,
+			wantWarn: true,
 		},
 		"date": {
-			header: "Wed, 21 Oct 2015 07:28:00 GMT",
-			want:   20 * time.Second,
+			header:   "Wed, 21 Oct 2015 07:28:00 GMT",
+			want:     20 * time.Second,
+			wantWarn: true,
 		},
 		"overflow": {
-			header: "9223372037",
-			want:   20 * time.Second,
+			header:   "9223372037",
+			want:     20 * time.Second,
+			wantWarn: true,
 		},
 		"huge": {
-			header: "9999999999999999999999999",
-			want:   20 * time.Second,
+			header:   "9999999999999999999999999",
+			want:     20 * time.Second,
+			wantWarn: true,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			calls := 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls++
-				w.Header().Set("Retry-After", tc.header)
+				if !tc.omitHeader {
+					w.Header().Set("Retry-After", tc.header)
+				}
 				w.WriteHeader(429)
 			}))
 			defer server.Close()
 
-			_, err := accrual.NewClient(server.URL, server.Client(), oneAttempt(t)).
+			core, logs := observer.New(zap.WarnLevel)
+			_, err := accrual.NewClient(server.URL, server.Client(), oneAttempt(t), zap.New(core)).
 				Fetch(context.Background(), "18")
 			var limited *model.RateLimitError
 			require.ErrorAs(t, err, &limited)
 			require.Equal(t, tc.want, limited.RetryAfter)
 			require.Equal(t, 1, calls)
+			if !tc.wantWarn {
+				require.Zero(t, logs.Len())
+				return
+			}
+
+			require.Equal(t, 1, logs.Len())
+			entry := logs.All()[0]
+			require.Equal(t, zap.WarnLevel, entry.Level)
+			require.Equal(t, "invalid accrual Retry-After header; using fallback", entry.Message)
+			fields := entry.ContextMap()
+			require.Equal(t, tc.header, fields["retry_after"])
+			require.Equal(t, 20*time.Second, fields["fallback"])
 		})
 	}
 }
@@ -209,7 +236,7 @@ func TestClientCancellationAndTimeout(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := accrual.NewClient(server.URL, &http.Client{Timeout: 20 * time.Millisecond}, oneAttempt(t))
+	client := accrual.NewClient(server.URL, &http.Client{Timeout: 20 * time.Millisecond}, oneAttempt(t), zap.NewNop())
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, err := client.Fetch(ctx, "18")
@@ -269,7 +296,7 @@ func TestClientClosesBody(t *testing.T) {
 			doer := NewMockHTTPDoer(gomock.NewController(t))
 			doer.EXPECT().Do(gomock.Any()).
 				Return(&http.Response{StatusCode: tc.code, Body: body, Header: make(http.Header)}, nil)
-			got, err := accrual.NewClient("http://accrual.test", doer, oneAttempt(t)).
+			got, err := accrual.NewClient("http://accrual.test", doer, oneAttempt(t), zap.NewNop()).
 				Fetch(context.Background(), "18")
 			require.True(t, body.closed)
 			if tc.closeErr != nil {
@@ -327,7 +354,7 @@ func TestClientRetriesRateLimitAndClosesEachAttempt(t *testing.T) {
 					return &http.Response{StatusCode: 200, Header: make(http.Header), Body: final}, nil
 				}
 			})
-		client := accrual.NewClient("http://accrual.test", doer, retry.NewRetryer(strategy.NewRateLimit()))
+		client := accrual.NewClient("http://accrual.test", doer, retry.NewRetryer(strategy.NewRateLimit()), zap.NewNop())
 		result, err := client.Fetch(context.Background(), "18")
 		require.NoError(t, err)
 		require.Equal(t, int64(1235), result.Accrual)
@@ -351,7 +378,7 @@ func TestClientRateLimitCancellation(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 
-		client := accrual.NewClient("http://accrual.test", doer, retry.NewRetryer(strategy.NewRateLimit()))
+		client := accrual.NewClient("http://accrual.test", doer, retry.NewRetryer(strategy.NewRateLimit()), zap.NewNop())
 		done := make(chan error, 1)
 		go func() {
 			result, err := client.Fetch(ctx, "18")
@@ -379,7 +406,7 @@ func TestClientStopsOnUnmatchedResponseAfterRateLimit(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := accrual.NewClient(server.URL, server.Client(), retry.NewRetryer(strategy.NewRateLimit()))
+	client := accrual.NewClient(server.URL, server.Client(), retry.NewRetryer(strategy.NewRateLimit()), zap.NewNop())
 	result, err := client.Fetch(context.Background(), "18")
 	require.ErrorIs(t, err, model.ErrAccrualUnavailable)
 	require.Zero(t, result)
@@ -534,7 +561,7 @@ func TestClientCompositeRetries(t *testing.T) {
 						return &http.Response{StatusCode: step.status, Header: header, Body: body}, nil
 					})
 
-				client := accrual.NewClient("http://accrual.test", doer, compositeRetryer(t))
+				client := accrual.NewClient("http://accrual.test", doer, compositeRetryer(t), zap.NewNop())
 				result, err := client.Fetch(context.Background(), "18")
 				require.Equal(t, len(tc.steps), calls)
 				if previousBody != nil {
@@ -572,7 +599,7 @@ func TestClientCompositeCancellationDuringBackoff(t *testing.T) {
 
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		client := accrual.NewClient("http://accrual.test", doer, compositeRetryer(t))
+		client := accrual.NewClient("http://accrual.test", doer, compositeRetryer(t), zap.NewNop())
 		done := make(chan error, 1)
 		go func() {
 			result, err := client.Fetch(ctx, "18")
