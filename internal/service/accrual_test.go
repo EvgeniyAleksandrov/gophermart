@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/EvgeniyAleksandrov/gophermart/internal/client/accrual"
 	"github.com/EvgeniyAleksandrov/gophermart/internal/interfaces/mock"
 	"github.com/EvgeniyAleksandrov/gophermart/internal/model"
 	"github.com/EvgeniyAleksandrov/gophermart/internal/service"
@@ -23,7 +24,7 @@ func TestAccrualProcess(t *testing.T) {
 			fetchErr: model.ErrAccrualNotRegistered,
 		},
 		"rate limited": {
-			fetchErr: &model.RateLimitError{RetryAfter: time.Minute},
+			fetchErr: &accrual.RateLimitError{RetryAfter: time.Minute},
 		},
 		"invalid response": {
 			fetchErr: model.ErrAccrualInvalidResponse,
@@ -53,7 +54,7 @@ func TestAccrualProcess(t *testing.T) {
 			case tc.fetchErr != nil:
 				require.ErrorIs(t, err, tc.fetchErr)
 			case tc.saveErr != nil:
-				var persistence *model.PersistenceError
+				var persistence *service.PersistenceError
 				require.ErrorAs(t, err, &persistence)
 				require.ErrorIs(t, err, tc.saveErr)
 			default:

@@ -24,6 +24,12 @@ import (
 
 const accrualRateLimitFallback = 20 * time.Second
 
+type RateLimitError struct {
+	RetryAfter time.Duration
+}
+
+func (e *RateLimitError) Error() string { return "accrual rate limit" }
+
 type HTTPDoer interface {
 	Do(*http.Request) (*http.Response, error)
 }
@@ -103,7 +109,7 @@ func (c *Client) fetch(ctx context.Context, number string) (result model.Accrual
 	case http.StatusNoContent:
 		return model.AccrualResult{}, model.ErrAccrualNotRegistered
 	case http.StatusTooManyRequests:
-		return model.AccrualResult{}, &model.RateLimitError{RetryAfter: c.retryAfter(response.Header.Get("Retry-After"))}
+		return model.AccrualResult{}, &RateLimitError{RetryAfter: c.retryAfter(response.Header.Get("Retry-After"))}
 	case http.StatusOK:
 	default:
 		if response.StatusCode >= 500 && response.StatusCode <= 599 {

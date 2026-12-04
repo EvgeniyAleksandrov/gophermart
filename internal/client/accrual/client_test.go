@@ -209,7 +209,7 @@ func TestClientRateLimit(t *testing.T) {
 			core, logs := observer.New(zap.WarnLevel)
 			_, err := accrual.NewClient(server.URL, server.Client(), oneAttempt(t), zap.New(core)).
 				Fetch(context.Background(), "18")
-			var limited *model.RateLimitError
+			var limited *accrual.RateLimitError
 			require.ErrorAs(t, err, &limited)
 			require.Equal(t, tc.want, limited.RetryAfter)
 			require.Equal(t, 1, calls)

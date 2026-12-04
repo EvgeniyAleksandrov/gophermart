@@ -10,6 +10,7 @@ import (
 
 	"github.com/EvgeniyAleksandrov/gophermart/internal/interfaces"
 	"github.com/EvgeniyAleksandrov/gophermart/internal/model"
+	"github.com/EvgeniyAleksandrov/gophermart/internal/service"
 )
 
 const pollInterval = time.Second
@@ -65,7 +66,7 @@ func (w *Accrual) pass(ctx context.Context) error {
 			return ctx.Err()
 		}
 
-		var persistence *model.PersistenceError
+		var persistence *service.PersistenceError
 		if errors.As(err, &persistence) {
 			return err
 		}

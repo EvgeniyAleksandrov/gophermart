@@ -13,6 +13,14 @@ type AccrualClient interface {
 	Fetch(context.Context, string) (model.AccrualResult, error)
 }
 
+type PersistenceError struct {
+	Err error
+}
+
+func (e *PersistenceError) Error() string { return "persist accrual: " + e.Err.Error() }
+
+func (e *PersistenceError) Unwrap() error { return e.Err }
+
 type Accrual struct {
 	storage interfaces.DBStorage
 	client  AccrualClient
@@ -33,7 +41,7 @@ func (s *Accrual) Process(ctx context.Context, order model.Order) error {
 	}
 
 	if err := s.storage.ApplyAccrual(ctx, order.ID, order.UserID, result); err != nil {
-		return &model.PersistenceError{Err: err}
+		return &PersistenceError{Err: err}
 	}
 
 	return nil

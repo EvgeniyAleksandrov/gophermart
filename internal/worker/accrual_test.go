@@ -46,7 +46,7 @@ func TestAccrualQueue(t *testing.T) {
 			processErr: model.ErrAccrualInvalidResponse,
 		},
 		"persistence failure aborts pass": {
-			processErr: &model.PersistenceError{Err: errors.New("DB failed")},
+			processErr: &service.PersistenceError{Err: errors.New("DB failed")},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -68,7 +68,7 @@ func TestAccrualQueue(t *testing.T) {
 					})}
 				if !tc.empty && tc.pendingErr == nil {
 					calls = append(calls, processor.EXPECT().Process(ctx, orders[0]).Return(tc.processErr))
-					var persistence *model.PersistenceError
+					var persistence *service.PersistenceError
 					if !errors.As(tc.processErr, &persistence) {
 						calls = append(calls, processor.EXPECT().Process(ctx, orders[1]).Return(nil))
 					}
