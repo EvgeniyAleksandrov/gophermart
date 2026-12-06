@@ -1,7 +1,5 @@
 package model
 
-import "time"
-
 type AccrualStatus string
 
 const (
@@ -20,17 +18,3 @@ type AccrualResult struct {
 	Status  AccrualStatus
 	Accrual int64
 }
-
-type RateLimitError struct {
-	RetryAfter time.Duration
-}
-
-func (e *RateLimitError) Error() string { return "accrual rate limit" }
-
-type PersistenceError struct {
-	Err error
-}
-
-func (e *PersistenceError) Error() string { return "persist accrual: " + e.Err.Error() }
-
-func (e *PersistenceError) Unwrap() error { return e.Err }

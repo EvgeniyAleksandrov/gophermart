@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/EvgeniyAleksandrov/gophermart/internal/client/accrual"
 	"github.com/EvgeniyAleksandrov/gophermart/internal/model"
 	"github.com/EvgeniyAleksandrov/gophermart/internal/service/retry/strategy"
 	"github.com/stretchr/testify/require"
@@ -17,16 +18,16 @@ func TestRateLimit(t *testing.T) {
 		again bool
 	}{
 		"server delay": {
-			err:   fmt.Errorf("request: %w", &model.RateLimitError{RetryAfter: time.Minute}),
+			err:   fmt.Errorf("request: %w", &accrual.RateLimitError{RetryAfter: time.Minute}),
 			delay: time.Minute,
 			again: true,
 		},
 		"zero": {
-			err:   &model.RateLimitError{},
+			err:   &accrual.RateLimitError{},
 			again: true,
 		},
 		"negative": {
-			err: &model.RateLimitError{RetryAfter: -1},
+			err: &accrual.RateLimitError{RetryAfter: -1},
 		},
 		"unavailable": {
 			err: model.ErrAccrualUnavailable,
@@ -46,6 +47,6 @@ func TestRateLimit(t *testing.T) {
 		})
 	}
 
-	_, again := strategy.NewRateLimit().Next(0, &model.RateLimitError{})
+	_, again := strategy.NewRateLimit().Next(0, &accrual.RateLimitError{})
 	require.False(t, again)
 }

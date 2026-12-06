@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/EvgeniyAleksandrov/gophermart/internal/service/retry"
+	"github.com/EvgeniyAleksandrov/gophermart/internal/service/retry/checke"
 	"github.com/EvgeniyAleksandrov/gophermart/internal/service/retry/strategy"
 	"github.com/stretchr/testify/require"
 )
@@ -17,7 +18,7 @@ func retryPolicy(t *testing.T, attempts int) *retry.Retryer {
 		attempts,
 		0,
 		time.Second,
-		strategy.NewSQLState([]string{"40001", "40P01"}),
+		checke.NewSQLState([]string{"40001", "40P01"}),
 	)
 	require.NoError(t, err)
 

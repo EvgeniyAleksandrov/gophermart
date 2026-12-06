@@ -19,8 +19,6 @@ func TestWithdrawalWithdraw(t *testing.T) {
 		sum         int64
 		number      string
 		userID      int64
-		exists      bool
-		existsErr   error
 		withdrawErr error
 		wantErr     error
 	}{
@@ -28,13 +26,11 @@ func TestWithdrawalWithdraw(t *testing.T) {
 			sum:    1234,
 			number: "18",
 			userID: 7,
-			exists: true,
 		},
 		"zero number": {
 			sum:    1,
 			number: "0",
 			userID: 7,
-			exists: true,
 		},
 		"sum before number and user": {
 			wantErr: model.ErrInvalidWithdrawalAmount,
@@ -89,23 +85,16 @@ func TestWithdrawalWithdraw(t *testing.T) {
 			wantErr: model.ErrUserNotFound,
 		},
 		"deleted user": {
-			sum:     1,
-			number:  "18",
-			userID:  7,
-			wantErr: model.ErrUserNotFound,
-		},
-		"existence failure": {
-			sum:       1,
-			number:    "18",
-			userID:    7,
-			existsErr: failure,
-			wantErr:   failure,
+			sum:         1,
+			number:      "18",
+			userID:      7,
+			withdrawErr: model.ErrUserNotFound,
+			wantErr:     model.ErrUserNotFound,
 		},
 		"insufficient": {
 			sum:         1234,
 			number:      "18",
 			userID:      7,
-			exists:      true,
 			withdrawErr: model.ErrInsufficientFunds,
 			wantErr:     model.ErrInsufficientFunds,
 		},
@@ -113,7 +102,6 @@ func TestWithdrawalWithdraw(t *testing.T) {
 			sum:         1234,
 			number:      "18",
 			userID:      7,
-			exists:      true,
 			withdrawErr: model.ErrWithdrawalConflict,
 			wantErr:     model.ErrWithdrawalConflict,
 		},
@@ -121,7 +109,6 @@ func TestWithdrawalWithdraw(t *testing.T) {
 			sum:         1234,
 			number:      "18",
 			userID:      7,
-			exists:      true,
 			withdrawErr: failure,
 			wantErr:     failure,
 		},
@@ -131,11 +118,7 @@ func TestWithdrawalWithdraw(t *testing.T) {
 			validator := service.NewOrderNumberValidator()
 			ctx := context.Background()
 			if tc.sum > 0 && validator.Validate(tc.number) == nil && tc.userID > 0 {
-				check := storage.EXPECT().UserExists(ctx, tc.userID).Return(tc.exists, tc.existsErr)
-				if tc.exists && tc.existsErr == nil {
-					storage.EXPECT().Withdraw(ctx, tc.userID, tc.number, tc.sum).Return(tc.withdrawErr).
-						After(check)
-				}
+				storage.EXPECT().Withdraw(ctx, tc.userID, tc.number, tc.sum).Return(tc.withdrawErr)
 			}
 
 			err := service.NewWithdrawal(storage, validator).Withdraw(ctx, tc.userID, tc.number, tc.sum)
@@ -148,21 +131,17 @@ func TestWithdrawalList(t *testing.T) {
 	failure := errors.New("storage failed")
 
 	for name, tc := range map[string]struct {
-		userID    int64
-		exists    bool
-		existsErr error
-		rows      []model.Withdrawal
-		listErr   error
-		wantErr   error
+		userID  int64
+		rows    []model.Withdrawal
+		listErr error
+		wantErr error
 	}{
 		"history": {
 			userID: 7,
-			exists: true,
 			rows:   []model.Withdrawal{{ID: 9, UserID: 7, OrderNumber: "18", Sum: 100}},
 		},
 		"empty": {
 			userID: 7,
-			exists: true,
 		},
 		"zero ID": {
 			wantErr: model.ErrUserNotFound,
@@ -173,16 +152,11 @@ func TestWithdrawalList(t *testing.T) {
 		},
 		"deleted": {
 			userID:  7,
+			listErr: model.ErrUserNotFound,
 			wantErr: model.ErrUserNotFound,
-		},
-		"existence failure": {
-			userID:    7,
-			existsErr: failure,
-			wantErr:   failure,
 		},
 		"list failure discards result": {
 			userID:  7,
-			exists:  true,
 			rows:    []model.Withdrawal{{ID: 9}},
 			listErr: failure,
 			wantErr: failure,
@@ -192,11 +166,7 @@ func TestWithdrawalList(t *testing.T) {
 			storage := mock.NewMockDBStorage(gomock.NewController(t))
 			ctx := context.Background()
 			if tc.userID > 0 {
-				check := storage.EXPECT().UserExists(ctx, tc.userID).Return(tc.exists, tc.existsErr)
-				if tc.exists && tc.existsErr == nil {
-					storage.EXPECT().ListWithdrawalsByUser(ctx, tc.userID).Return(tc.rows, tc.listErr).
-						After(check)
-				}
+				storage.EXPECT().ListWithdrawalsByUser(ctx, tc.userID).Return(tc.rows, tc.listErr)
 			}
 
 			got, err := service.NewWithdrawal(storage, service.NewOrderNumberValidator()).List(ctx, tc.userID)

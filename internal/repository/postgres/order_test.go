@@ -13,6 +13,7 @@ import (
 	"github.com/EvgeniyAleksandrov/gophermart/internal/model"
 	"github.com/EvgeniyAleksandrov/gophermart/internal/repository/postgres"
 	"github.com/EvgeniyAleksandrov/gophermart/internal/service/retry"
+	"github.com/EvgeniyAleksandrov/gophermart/internal/service/retry/checke"
 	"github.com/EvgeniyAleksandrov/gophermart/internal/service/retry/strategy"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
@@ -102,6 +103,7 @@ func TestDBStorageAddOrder(t *testing.T) {
 			require.NoError(t, err)
 			defer db.Close()
 
+			mock.ExpectBegin()
 			insert := mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO public.gophermart_orders (user_id, number) VALUES ($1, $2) ON CONFLICT (number) DO NOTHING RETURNING id`)).
 				WithArgs(int64(7), "18")
 
@@ -125,6 +127,12 @@ func TestDBStorageAddOrder(t *testing.T) {
 				insert.WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(tc.insertID))
 			}
 
+			if !tc.conflict && tc.insertErr == nil && !tc.scanErr {
+				mock.ExpectCommit()
+			} else {
+				mock.ExpectRollback()
+			}
+
 			created, err := postgres.NewDBStorage(db, singleAttempt(t)).
 				AddOrder(context.Background(), 7, "18")
 			require.Equal(t, tc.wantCreated, created)
@@ -137,6 +145,80 @@ func TestDBStorageAddOrder(t *testing.T) {
 			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
+}
+
+func TestAddOrderBeginFailure(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+
+	failure := errors.New("begin failed")
+	mock.ExpectBegin().WillReturnError(failure)
+	created, err := postgres.NewDBStorage(db, singleAttempt(t)).AddOrder(context.Background(), 7, "18")
+	require.False(t, created)
+	require.ErrorIs(t, err, failure)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestAddOrderRollbackFailure(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+
+	insertFailure := errors.New("insert failed")
+	rollbackFailure := errors.New("rollback failed")
+	mock.ExpectBegin()
+	mock.ExpectQuery("INSERT INTO public.gophermart_orders").WillReturnError(insertFailure)
+	mock.ExpectRollback().WillReturnError(rollbackFailure)
+	created, err := postgres.NewDBStorage(db, singleAttempt(t)).AddOrder(context.Background(), 7, "18")
+	require.False(t, created)
+	require.ErrorIs(t, err, insertFailure)
+	require.ErrorIs(t, err, rollbackFailure)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestAddOrderRetryWholeTransaction(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+
+	mock.ExpectBegin()
+	mock.ExpectQuery("INSERT INTO public.gophermart_orders").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
+	mock.ExpectCommit().WillReturnError(&pgconn.PgError{Code: "40001"})
+	mock.ExpectBegin()
+	mock.ExpectQuery("INSERT INTO public.gophermart_orders").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(2))
+	mock.ExpectCommit()
+	created, err := postgres.NewDBStorage(db, retryPolicy(t, 5)).AddOrder(context.Background(), 7, "18")
+	require.NoError(t, err)
+	require.True(t, created)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestAddOrderUnknownCommitCannotReplayEvenWhenMatched(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+
+	failure := &pgconn.PgError{Code: "08006", Message: "lost acknowledgement"}
+	mock.ExpectBegin()
+	mock.ExpectQuery("INSERT INTO public.gophermart_orders").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
+	mock.ExpectCommit().WillReturnError(failure)
+	policy, err := strategy.NewExponential(5, 0, time.Second, checke.NewSQLState([]string{"08006"}))
+	require.NoError(t, err)
+	created, err := postgres.NewDBStorage(db, retry.NewRetryer(policy)).
+		AddOrder(context.Background(), 7, "18")
+	require.False(t, created)
+	require.ErrorIs(t, err, failure)
+
+	var unknown *postgres.OutcomeUnknownError
+	require.ErrorAs(t, err, &unknown)
+
+	var permanent *retry.PermanentError
+	require.ErrorAs(t, err, &permanent)
+	require.NoError(t, mock.ExpectationsWereMet())
 }
 
 func TestDBStorageListOrdersByUser(t *testing.T) {
@@ -159,7 +241,11 @@ func TestDBStorageListOrdersByUser(t *testing.T) {
 			count: 4,
 		},
 		"empty": {
-			rows: sqlmock.NewRows(columns),
+			rows: sqlmock.NewRows(columns).AddRow(nil, nil, nil, nil, nil, nil),
+		},
+		"missing user": {
+			rows:    sqlmock.NewRows(columns),
+			wantErr: model.ErrUserNotFound,
 		},
 		"query failure": {
 			queryErr: sqlErr,
@@ -189,7 +275,7 @@ func TestDBStorageListOrdersByUser(t *testing.T) {
 			require.NoError(t, err)
 			defer db.Close()
 
-			query := mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, user_id, number, status, accrual, uploaded_at FROM public.gophermart_orders WHERE user_id = $1 ORDER BY uploaded_at DESC, id DESC`)).
+			query := mock.ExpectQuery(regexp.QuoteMeta(`SELECT o.id, o.user_id, o.number, o.status, o.accrual, o.uploaded_at FROM public.gophermart_users AS u LEFT JOIN public.gophermart_orders AS o ON o.user_id = u.id WHERE u.id = $1 ORDER BY o.uploaded_at DESC, o.id DESC`)).
 				WithArgs(int64(7))
 			if tc.queryErr != nil {
 				query.WillReturnError(tc.queryErr)
@@ -279,9 +365,13 @@ func TestAddOrderRetryPreservesCreation(t *testing.T) {
 	require.NoError(t, err)
 	defer db.Close()
 
+	mock.ExpectBegin()
 	mock.ExpectQuery("INSERT INTO public.gophermart_orders").WillReturnError(&pgconn.PgError{Code: "40001"})
+	mock.ExpectRollback()
+	mock.ExpectBegin()
 	mock.ExpectQuery("INSERT INTO public.gophermart_orders").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
+	mock.ExpectCommit()
 	created, err := postgres.NewDBStorage(db, retryPolicy(t, 5)).AddOrder(context.Background(), 7, "18")
 	require.NoError(t, err)
 	require.True(t, created)
@@ -294,8 +384,10 @@ func TestAddOrderUnknownOutcomeCannotReplayEvenWhenMatched(t *testing.T) {
 	defer db.Close()
 
 	failure := &pgconn.PgError{Code: "08006", Message: "lost acknowledgement"}
+	mock.ExpectBegin()
 	mock.ExpectQuery("INSERT INTO public.gophermart_orders").WillReturnError(failure)
-	policy, err := strategy.NewExponential(5, 0, time.Second, strategy.NewSQLState([]string{"08006"}))
+	mock.ExpectRollback()
+	policy, err := strategy.NewExponential(5, 0, time.Second, checke.NewSQLState([]string{"08006"}))
 	require.NoError(t, err)
 	created, err := postgres.NewDBStorage(db, retry.NewRetryer(policy)).
 		AddOrder(context.Background(), 7, "18")

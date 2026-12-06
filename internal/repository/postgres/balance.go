@@ -9,6 +9,13 @@ import (
 	"github.com/EvgeniyAleksandrov/gophermart/internal/model"
 )
 
+const selectBalanceByUserQuery = `
+SELECT b.current, b.withdrawn
+FROM public.gophermart_users AS u
+LEFT JOIN public.gophermart_balances AS b
+    ON b.user_id = u.id
+WHERE u.id = $1`
+
 func (s *DBStorage) GetBalance(ctx context.Context, userID int64) (model.Balance, error) {
 	var result model.Balance
 	err := s.retryer.Do(ctx, func() error {
@@ -24,19 +31,23 @@ func (s *DBStorage) GetBalance(ctx context.Context, userID int64) (model.Balance
 }
 
 func (s *DBStorage) getBalance(ctx context.Context, userID int64) (model.Balance, error) {
-	var balance model.Balance
+	var current, withdrawn sql.NullInt64
 	err := s.db.QueryRowContext(
 		ctx,
-		`SELECT current, withdrawn FROM public.gophermart_balances WHERE user_id = $1`,
+		selectBalanceByUserQuery,
 		userID,
-	).Scan(&balance.Current, &balance.Withdrawn)
+	).Scan(&current, &withdrawn)
 	if errors.Is(err, sql.ErrNoRows) {
-		return model.Balance{}, model.ErrBalanceNotFound
+		return model.Balance{}, model.ErrUserNotFound
 	}
 
 	if err != nil {
 		return model.Balance{}, fmt.Errorf("read balance: %w", err)
 	}
 
-	return balance, nil
+	if !current.Valid || !withdrawn.Valid {
+		return model.Balance{}, model.ErrBalanceNotFound
+	}
+
+	return model.Balance{Current: current.Int64, Withdrawn: withdrawn.Int64}, nil
 }

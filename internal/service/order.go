@@ -31,10 +31,6 @@ func (s *Order) Upload(ctx context.Context, userID int64, rawNumber string) (boo
 		return false, fmt.Errorf("validate order number: %w", err)
 	}
 
-	if err := s.checkUser(ctx, userID); err != nil {
-		return false, err
-	}
-
 	created, err := s.storage.AddOrder(ctx, userID, number)
 	if err != nil {
 		return false, fmt.Errorf("upload order: %w", err)
@@ -44,8 +40,8 @@ func (s *Order) Upload(ctx context.Context, userID int64, rawNumber string) (boo
 }
 
 func (s *Order) List(ctx context.Context, userID int64) ([]model.Order, error) {
-	if err := s.checkUser(ctx, userID); err != nil {
-		return nil, err
+	if userID <= 0 {
+		return nil, model.ErrUserNotFound
 	}
 
 	orders, err := s.storage.ListOrdersByUser(ctx, userID)
@@ -54,21 +50,4 @@ func (s *Order) List(ctx context.Context, userID int64) ([]model.Order, error) {
 	}
 
 	return orders, nil
-}
-
-func (s *Order) checkUser(ctx context.Context, userID int64) error {
-	if userID <= 0 {
-		return model.ErrUserNotFound
-	}
-
-	exists, err := s.storage.UserExists(ctx, userID)
-	if err != nil {
-		return fmt.Errorf("check order user: %w", err)
-	}
-
-	if !exists {
-		return model.ErrUserNotFound
-	}
-
-	return nil
 }

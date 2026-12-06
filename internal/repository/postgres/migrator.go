@@ -21,6 +21,11 @@ const (
 	migrationLockTimeout      = 5 * time.Second
 )
 
+const (
+	readMigrationTimeoutsQuery = "SELECT current_setting('statement_timeout'), current_setting('lock_timeout')"
+	setMigrationTimeoutsQuery  = "SELECT set_config('statement_timeout', $1, false), set_config('lock_timeout', $2, false)"
+)
+
 type Migrator struct {
 	db    *sql.DB
 	files fs.FS
@@ -117,17 +122,16 @@ type migrationSettings struct {
 }
 
 func (s *migrationSettings) apply(ctx context.Context, conn *sql.Conn) error {
-	err := conn.QueryRowContext(ctx,
-		"SELECT current_setting('statement_timeout'), current_setting('lock_timeout')",
-	).Scan(&s.statement, &s.lock)
+	err := conn.QueryRowContext(ctx, readMigrationTimeoutsQuery).Scan(&s.statement, &s.lock)
 	if err != nil {
 		return fmt.Errorf("read migration timeouts: %w", err)
 	}
 
 	s.saved = true
 
-	_, err = conn.ExecContext(ctx,
-		"SELECT set_config('statement_timeout', $1, false), set_config('lock_timeout', $2, false)",
+	_, err = conn.ExecContext(
+		ctx,
+		setMigrationTimeoutsQuery,
 		fmt.Sprintf("%dms", migrationStatementTimeout.Milliseconds()),
 		fmt.Sprintf("%dms", migrationLockTimeout.Milliseconds()),
 	)
@@ -147,10 +151,7 @@ func (s *migrationSettings) restore(conn *sql.Conn) error {
 	ctx, cancel := context.WithTimeout(context.Background(), connectionPingTimeout)
 	defer cancel()
 
-	_, err := conn.ExecContext(ctx,
-		"SELECT set_config('statement_timeout', $1, false), set_config('lock_timeout', $2, false)",
-		s.statement, s.lock,
-	)
+	_, err := conn.ExecContext(ctx, setMigrationTimeoutsQuery, s.statement, s.lock)
 	if err != nil {
 		return fmt.Errorf("restore migration timeouts: %w", err)
 	}

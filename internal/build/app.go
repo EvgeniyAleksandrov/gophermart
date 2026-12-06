@@ -19,24 +19,29 @@ import (
 	"github.com/EvgeniyAleksandrov/gophermart/internal/server"
 	"github.com/EvgeniyAleksandrov/gophermart/internal/service"
 	"github.com/EvgeniyAleksandrov/gophermart/internal/service/retry"
+	"github.com/EvgeniyAleksandrov/gophermart/internal/service/retry/checke"
 	"github.com/EvgeniyAleksandrov/gophermart/internal/service/retry/strategy"
+	"github.com/EvgeniyAleksandrov/gophermart/internal/validation"
 	"github.com/EvgeniyAleksandrov/gophermart/internal/worker"
 	"github.com/EvgeniyAleksandrov/gophermart/migrations"
 )
 
 const (
-	dbMaxAttempts         = 5
-	dbRetryInitialDelay   = time.Second
-	dbRetryMaxDelay       = 10 * time.Second
-	accrualRequestTimeout = 10 * time.Second
+	dbMaxAttempts            = 5
+	dbRetryInitialDelay      = time.Second
+	dbRetryMaxDelay          = 10 * time.Second
+	accrualMaxAttempts       = 3
+	accrualRetryInitialDelay = 200 * time.Millisecond
+	accrualRetryMaxDelay     = time.Second
+	accrualRequestTimeout    = 10 * time.Second
 )
 
-// BuildApp assembles an application using validated configuration and a logger.
+// BuildApp validates configuration and assembles an application with a logger.
 // It prepares storage before returning; storage setup failures close the pool.
 // One signing key and token manager are shared by all authentication requests.
 func BuildApp(cfg *config.Config, logger interfaces.Logger) (*app.App, error) {
-	if cfg == nil {
-		return nil, errors.New("build app: configuration is nil")
+	if err := validation.NewConfigValidator().Validate(cfg); err != nil {
+		return nil, fmt.Errorf("validate config: %w", err)
 	}
 
 	if logger == nil {
@@ -58,10 +63,10 @@ func BuildApp(cfg *config.Config, logger interfaces.Logger) (*app.App, error) {
 		dbMaxAttempts,
 		dbRetryInitialDelay,
 		dbRetryMaxDelay,
-		strategy.NewSQLState([]string{"40001", "40P01"}),
+		checke.NewSQLState([]string{"40001", "40P01"}),
 	)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("create db retry strategy: %w", err)
 	}
 
 	storageBuilder := postgres.NewDBStorageBuilder(
@@ -135,10 +140,26 @@ func BuildApp(cfg *config.Config, logger interfaces.Logger) (*app.App, error) {
 		return nil, errors.Join(fmt.Errorf("register list withdrawals handler: %w", err), storage.Close())
 	}
 
+	accrualStrategy, err := strategy.NewExponential(
+		accrualMaxAttempts,
+		accrualRetryInitialDelay,
+		accrualRetryMaxDelay,
+		checke.NewAccrualServerError(),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create accural exponental strategy: %w", err)
+	}
+
+	accrualRetryer := retry.NewRetryer(strategy.NewComposite(
+		strategy.NewRateLimit(),
+		accrualStrategy,
+	))
+
 	client := accrual.NewClient(
 		cfg.AccrualSystemAddress,
 		&http.Client{Timeout: accrualRequestTimeout},
-		retry.NewRetryer(strategy.NewRateLimit()),
+		accrualRetryer,
+		logger,
 	)
 	processor := service.NewAccrual(storage, client)
 	background := worker.NewAccrual(processor, logger)

@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"sync"
 	"time"
 
 	"github.com/EvgeniyAleksandrov/gophermart/internal/interfaces"
@@ -39,7 +38,7 @@ func NewApp(server *http.Server, logger interfaces.Logger, storage Storage, work
 }
 
 // Run cancels HTTP operations and the worker before draining and closing storage.
-// Even forced connection closure waits for handlers to release storage references.
+// On shutdown timeout, connections are closed without waiting further for handlers.
 func (a *App) Run(ctx context.Context) (err error) {
 	defer func() {
 		if closeErr := a.storage.Close(); closeErr != nil {
@@ -69,28 +68,6 @@ func (a *App) Run(ctx context.Context) (err error) {
 	}
 
 	a.server.BaseContext = func(net.Listener) context.Context { return runCtx }
-	var active sync.WaitGroup
-	var gate sync.Mutex
-	stopping := false
-	handler := a.server.Handler
-	if handler == nil {
-		handler = http.DefaultServeMux
-	}
-
-	a.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gate.Lock()
-		if stopping {
-			gate.Unlock()
-			http.Error(w, "service unavailable", http.StatusServiceUnavailable)
-			return
-		}
-
-		active.Add(1)
-		gate.Unlock()
-		defer active.Done()
-
-		handler.ServeHTTP(w, r)
-	})
 	done := make(chan error, 1)
 	go func() { done <- a.server.Serve(listener) }()
 	a.logger.Info("HTTP server started", zap.String("address", listener.Addr().String()))
@@ -107,9 +84,6 @@ func (a *App) Run(ctx context.Context) (err error) {
 	}
 
 	cancel()
-	gate.Lock()
-	stopping = true
-	gate.Unlock()
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer shutdownCancel()
 
@@ -122,7 +96,6 @@ func (a *App) Run(ctx context.Context) (err error) {
 		serveErr = <-done
 	}
 
-	active.Wait()
 	if errors.Is(serveErr, http.ErrServerClosed) {
 		serveErr = nil
 	}

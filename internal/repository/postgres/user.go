@@ -11,6 +11,21 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
+const (
+	insertUserQuery = `
+	INSERT INTO public.gophermart_users (login, password_hash)
+	VALUES ($1, $2) RETURNING id, login, password_hash`
+
+	insertUserBalanceQuery = `
+	INSERT INTO public.gophermart_balances (user_id, current, withdrawn)
+	VALUES ($1, 0, 0)`
+
+	selectUserByLoginQuery = `
+	SELECT id, login, password_hash
+	FROM public.gophermart_users
+	WHERE login = $1`
+)
+
 func (s *DBStorage) AddUser(ctx context.Context, login, passwordHash string) (model.User, error) {
 	var result model.User
 	err := s.retryer.Do(ctx, func() error {
@@ -44,9 +59,7 @@ func (s *DBStorage) addUser(ctx context.Context, login, passwordHash string) (_ 
 	}()
 
 	var user model.User
-	err = tx.QueryRowContext(ctx, `
-  INSERT INTO public.gophermart_users (login, password_hash)
-  VALUES ($1, $2) RETURNING id, login, password_hash`, login, passwordHash).
+	err = tx.QueryRowContext(ctx, insertUserQuery, login, passwordHash).
 		Scan(&user.ID, &user.Login, &user.PasswordHash)
 	if err != nil {
 		var pgErr *pgconn.PgError
@@ -60,9 +73,7 @@ func (s *DBStorage) addUser(ctx context.Context, login, passwordHash string) (_ 
 		return model.User{}, fmt.Errorf("create user: %w", err)
 	}
 
-	if _, err := tx.ExecContext(ctx, `
-  INSERT INTO public.gophermart_balances (user_id, current, withdrawn)
-  VALUES ($1, 0, 0)`, user.ID); err != nil {
+	if _, err := tx.ExecContext(ctx, insertUserBalanceQuery, user.ID); err != nil {
 		return model.User{}, fmt.Errorf("create user balance: %w", err)
 	}
 
@@ -89,8 +100,7 @@ func (s *DBStorage) FindUserByLogin(ctx context.Context, login string) (model.Us
 
 func (s *DBStorage) findUserByLogin(ctx context.Context, login string) (model.User, error) {
 	var user model.User
-	err := s.db.QueryRowContext(ctx, `
-  SELECT id, login, password_hash FROM public.gophermart_users WHERE login = $1`, login).
+	err := s.db.QueryRowContext(ctx, selectUserByLoginQuery, login).
 		Scan(&user.ID, &user.Login, &user.PasswordHash)
 	if errors.Is(err, sql.ErrNoRows) {
 		return model.User{}, model.ErrUserNotFound
@@ -101,29 +111,4 @@ func (s *DBStorage) findUserByLogin(ctx context.Context, login string) (model.Us
 	}
 
 	return user, nil
-}
-
-func (s *DBStorage) UserExists(ctx context.Context, userID int64) (bool, error) {
-	var result bool
-	err := s.retryer.Do(ctx, func() error {
-		var err error
-		result, err = s.userExists(ctx, userID)
-		return err
-	})
-	if err != nil {
-		return false, err
-	}
-
-	return result, nil
-}
-
-func (s *DBStorage) userExists(ctx context.Context, userID int64) (bool, error) {
-	var exists bool
-	err := s.db.QueryRowContext(ctx, `
- SELECT EXISTS (SELECT 1 FROM public.gophermart_users WHERE id = $1)`, userID).Scan(&exists)
-	if err != nil {
-		return false, fmt.Errorf("check user existence: %w", err)
-	}
-
-	return exists, nil
 }

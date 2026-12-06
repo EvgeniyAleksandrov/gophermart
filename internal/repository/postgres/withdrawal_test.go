@@ -12,6 +12,7 @@ import (
 	"github.com/EvgeniyAleksandrov/gophermart/internal/model"
 	"github.com/EvgeniyAleksandrov/gophermart/internal/repository/postgres"
 	"github.com/EvgeniyAleksandrov/gophermart/internal/service/retry"
+	"github.com/EvgeniyAleksandrov/gophermart/internal/service/retry/checke"
 	"github.com/EvgeniyAleksandrov/gophermart/internal/service/retry/strategy"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
@@ -62,7 +63,7 @@ func TestWithdrawSQL(t *testing.T) {
 		"insert conflict matching repeat": {
 			setup: func(m sqlmock.Sqlmock) {
 				q := &withdrawalSQL{m}
-				q.balance(0, 3000)
+				q.balance(3000, 0)
 				q.absent()
 				q.insert().WillReturnError(sql.ErrNoRows)
 				q.existing(7, 3000)
@@ -114,12 +115,11 @@ func TestWithdrawSQL(t *testing.T) {
 			},
 			anyError: true,
 		},
-		"insufficient rolls inserted history back": {
+		"insufficient rejects before history insert": {
 			setup: func(m sqlmock.Sqlmock) {
 				q := &withdrawalSQL{m}
 				q.balance(2999, 0)
 				q.absent()
-				q.insert().WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
 				m.ExpectRollback()
 			},
 			want: model.ErrInsufficientFunds,
@@ -404,7 +404,7 @@ func TestWithdrawRetries(t *testing.T) {
 				codes = append(codes, "08006")
 			}
 
-			policy, err := strategy.NewExponential(5, 0, time.Second, strategy.NewSQLState(codes))
+			policy, err := strategy.NewExponential(5, 0, time.Second, checke.NewSQLState(codes))
 			require.NoError(t, err)
 			err = postgres.NewDBStorage(db, retry.NewRetryer(policy)).
 				Withdraw(context.Background(), 7, "18", 3000)
@@ -456,7 +456,12 @@ func TestListWithdrawalsSQL(t *testing.T) {
 			count: 2,
 		},
 		"empty": {
-			rows: sqlmock.NewRows([]string{"id", "user_id", "order_number", "sum", "processed_at"}),
+			rows: sqlmock.NewRows([]string{"id", "user_id", "order_number", "sum", "processed_at"}).
+				AddRow(nil, nil, nil, nil, nil),
+		},
+		"missing user": {
+			rows:    sqlmock.NewRows([]string{"id", "user_id", "order_number", "sum", "processed_at"}),
+			wantErr: model.ErrUserNotFound,
 		},
 		"query failure": {
 			queryErr: failure,
@@ -489,7 +494,7 @@ func TestListWithdrawalsSQL(t *testing.T) {
 			require.NoError(t, err)
 			defer db.Close()
 
-			query := mock.ExpectQuery(`SELECT id, user_id, order_number, sum, processed_at FROM public.gophermart_withdrawals WHERE user_id = \$1 ORDER BY processed_at DESC, id DESC`).
+			query := mock.ExpectQuery(`SELECT w.id, w.user_id, w.order_number, w.sum, w.processed_at FROM public.gophermart_users AS u LEFT JOIN public.gophermart_withdrawals AS w ON w.user_id = u.id WHERE u.id = \$1 ORDER BY w.processed_at DESC, w.id DESC`).
 				WithArgs(int64(7))
 			if tc.queryErr != nil {
 				query.WillReturnError(tc.queryErr)
@@ -535,11 +540,11 @@ func TestListWithdrawalsRetryDiscardsPartialRows(t *testing.T) {
 
 	stamp := time.Now()
 	columns := []string{"id", "user_id", "order_number", "sum", "processed_at"}
-	mock.ExpectQuery("SELECT .* FROM public.gophermart_withdrawals").WithArgs(int64(7)).
+	mock.ExpectQuery("SELECT .* LEFT JOIN public.gophermart_withdrawals").WithArgs(int64(7)).
 		WillReturnRows(sqlmock.NewRows(columns).AddRow(2, 7, "18", 3000, stamp).AddRow(1, 7, "0", 1, stamp).
 			RowError(1, &pgconn.PgError{Code: "40001"})).
 		RowsWillBeClosed()
-	mock.ExpectQuery("SELECT .* FROM public.gophermart_withdrawals").WithArgs(int64(7)).
+	mock.ExpectQuery("SELECT .* LEFT JOIN public.gophermart_withdrawals").WithArgs(int64(7)).
 		WillReturnRows(sqlmock.NewRows(columns).AddRow(2, 7, "18", 3000, stamp)).
 		RowsWillBeClosed()
 	got, err := postgres.NewDBStorage(db, retryPolicy(t, 5)).ListWithdrawalsByUser(context.Background(), 7)

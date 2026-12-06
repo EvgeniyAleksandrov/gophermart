@@ -136,17 +136,21 @@ func TestWithdrawalHandlersJWTAndDeletedUser(t *testing.T) {
 				t.Run(method, func(t *testing.T) {
 					storage := mock.NewMockDBStorage(gomock.NewController(t))
 					if tc.authorization == "Bearer "+token {
-						check := storage.EXPECT().UserExists(gomock.Any(), int64(7)).Return(!tc.deleted, nil)
-						if !tc.deleted {
-							if method == http.MethodPost {
-								storage.EXPECT().Withdraw(gomock.Any(), int64(7), "18", int64(100)).
-									Return(nil).
-									After(check)
-							} else {
-								storage.EXPECT().ListWithdrawalsByUser(gomock.Any(), int64(7)).
-									Return([]model.Withdrawal{{OrderNumber: "18", Sum: 100}}, nil).
-									After(check)
+						if method == http.MethodPost {
+							var err error
+							if tc.deleted {
+								err = model.ErrUserNotFound
 							}
+							storage.EXPECT().Withdraw(gomock.Any(), int64(7), "18", int64(100)).Return(err)
+						} else {
+							var rows []model.Withdrawal
+							var err error
+							if tc.deleted {
+								err = model.ErrUserNotFound
+							} else {
+								rows = []model.Withdrawal{{OrderNumber: "18", Sum: 100}}
+							}
+							storage.EXPECT().ListWithdrawalsByUser(gomock.Any(), int64(7)).Return(rows, err)
 						}
 					}
 

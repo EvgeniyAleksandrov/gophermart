@@ -13,13 +13,17 @@ import (
 
 func TestGetBalance(t *testing.T) {
 	for name, tc := range map[string]struct {
-		missing bool
-		scan    bool
-		err     error
+		missingUser    bool
+		missingBalance bool
+		scan           bool
+		err            error
 	}{
 		"found": {},
-		"missing": {
-			missing: true,
+		"missing user": {
+			missingUser: true,
+		},
+		"missing balance": {
+			missingBalance: true,
 		},
 		"scan error": {
 			scan: true,
@@ -34,7 +38,10 @@ func TestGetBalance(t *testing.T) {
 			defer db.Close()
 
 			rows := sqlmock.NewRows([]string{"current", "withdrawn"})
-			if !tc.missing {
+			switch {
+			case tc.missingBalance:
+				rows.AddRow(nil, nil)
+			case !tc.missingUser:
 				rows.AddRow(123, 456)
 			}
 
@@ -42,22 +49,26 @@ func TestGetBalance(t *testing.T) {
 				rows = sqlmock.NewRows([]string{"current", "withdrawn"}).AddRow(123, "invalid")
 			}
 
-			mock.ExpectQuery("SELECT current, withdrawn FROM public.gophermart_balances").WithArgs(int64(7)).
+			mock.ExpectQuery("SELECT b.current, b.withdrawn FROM public.gophermart_users AS u LEFT JOIN public.gophermart_balances AS b").WithArgs(int64(7)).
 				WillReturnRows(rows).
 				WillReturnError(tc.err)
 			got, err := postgres.NewDBStorage(db, singleAttempt(t)).GetBalance(context.Background(), 7)
 
 			switch {
-			case tc.missing:
+			case tc.missingUser:
+				require.ErrorIs(t, err, model.ErrUserNotFound)
+			case tc.missingBalance:
 				require.ErrorIs(t, err, model.ErrBalanceNotFound)
 			case tc.scan || tc.err != nil:
 				require.Error(t, err)
-				require.Zero(t, got)
 			default:
 				require.NoError(t, err)
 				require.Equal(t, model.Balance{Current: 123, Withdrawn: 456}, got)
 			}
 
+			if err != nil {
+				require.Zero(t, got)
+			}
 			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}

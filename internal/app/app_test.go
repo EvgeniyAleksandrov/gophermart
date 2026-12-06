@@ -162,12 +162,13 @@ func TestAppWorkerFailure(t *testing.T) {
 	require.ErrorIs(t, err, failure)
 }
 
-func TestAppForcedCloseStillDrainsHandler(t *testing.T) {
+func TestAppShutdownTimeoutDoesNotWaitForHandler(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	storage, worker := NewMockStorage(ctrl), NewMockWorker(ctrl)
 	worker.EXPECT().Run(gomock.Any()).
 		DoAndReturn(func(ctx context.Context) error { <-ctx.Done(); return nil })
 	entered, release, closed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	defer close(release)
 	handler := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { close(entered); <-release })
 	storage.EXPECT().Close().DoAndReturn(func() error { close(closed); return nil })
 	core, logs := observer.New(zap.InfoLevel)
@@ -194,23 +195,30 @@ func TestAppForcedCloseStillDrainsHandler(t *testing.T) {
 
 		requestDone <- err
 	}()
-	<-entered
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("handler did not start")
+	}
 	cancel()
 
 	select {
 	case err := <-requestDone:
 		require.Error(t, err)
 	case <-time.After(12 * time.Second):
-		close(release)
 		t.Fatal("forced HTTP close did not happen")
 	}
 
 	select {
-	case <-closed:
-		t.Error("storage closed with a running handler")
-	default:
+	case err := <-done:
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	case <-time.After(time.Second):
+		t.Fatal("shutdown waited for handler after forced close")
 	}
 
-	close(release)
-	require.ErrorIs(t, <-done, context.DeadlineExceeded)
+	select {
+	case <-closed:
+	default:
+		t.Error("storage was not closed before Run returned")
+	}
 }

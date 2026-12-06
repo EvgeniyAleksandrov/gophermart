@@ -31,8 +31,8 @@ func (s *Withdrawal) Withdraw(ctx context.Context, userID int64, number string, 
 		return fmt.Errorf("validate withdrawal number: %w", err)
 	}
 
-	if err := s.checkUser(ctx, userID); err != nil {
-		return err
+	if userID <= 0 {
+		return model.ErrUserNotFound
 	}
 
 	if err := s.storage.Withdraw(ctx, userID, number, sum); err != nil {
@@ -43,8 +43,8 @@ func (s *Withdrawal) Withdraw(ctx context.Context, userID int64, number string, 
 }
 
 func (s *Withdrawal) List(ctx context.Context, userID int64) ([]model.Withdrawal, error) {
-	if err := s.checkUser(ctx, userID); err != nil {
-		return nil, err
+	if userID <= 0 {
+		return nil, model.ErrUserNotFound
 	}
 
 	withdrawals, err := s.storage.ListWithdrawalsByUser(ctx, userID)
@@ -53,21 +53,4 @@ func (s *Withdrawal) List(ctx context.Context, userID int64) ([]model.Withdrawal
 	}
 
 	return withdrawals, nil
-}
-
-func (s *Withdrawal) checkUser(ctx context.Context, userID int64) error {
-	if userID <= 0 {
-		return model.ErrUserNotFound
-	}
-
-	exists, err := s.storage.UserExists(ctx, userID)
-	if err != nil {
-		return fmt.Errorf("check withdrawal user: %w", err)
-	}
-
-	if !exists {
-		return model.ErrUserNotFound
-	}
-
-	return nil
 }

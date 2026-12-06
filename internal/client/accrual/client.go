@@ -19,9 +19,16 @@ import (
 	"github.com/EvgeniyAleksandrov/gophermart/internal/dto"
 	"github.com/EvgeniyAleksandrov/gophermart/internal/interfaces"
 	"github.com/EvgeniyAleksandrov/gophermart/internal/model"
+	"go.uber.org/zap"
 )
 
 const accrualRateLimitFallback = 20 * time.Second
+
+type RateLimitError struct {
+	RetryAfter time.Duration
+}
+
+func (e *RateLimitError) Error() string { return "accrual rate limit" }
 
 type HTTPDoer interface {
 	Do(*http.Request) (*http.Response, error)
@@ -33,14 +40,18 @@ type Client struct {
 	http    HTTPDoer
 	parser  *AmountParser
 	retryer interfaces.Retryer
+	logger  interfaces.Logger
+	gate    *rateGate
 }
 
-func NewClient(baseURL string, client HTTPDoer, retryer interfaces.Retryer) *Client {
+func NewClient(baseURL string, client HTTPDoer, retryer interfaces.Retryer, logger interfaces.Logger) *Client {
 	return &Client{
 		baseURL: strings.TrimRight(baseURL, "/"),
 		http:    client,
 		parser:  NewAmountParser(),
 		retryer: retryer,
+		logger:  logger,
+		gate:    &rateGate{},
 	}
 }
 
@@ -63,6 +74,10 @@ func (c *Client) Fetch(ctx context.Context, number string) (model.AccrualResult,
 }
 
 func (c *Client) fetch(ctx context.Context, number string) (result model.AccrualResult, err error) {
+	if err := c.gate.Wait(ctx); err != nil {
+		return model.AccrualResult{}, err
+	}
+
 	request, err := http.NewRequestWithContext(
 		ctx,
 		http.MethodGet,
@@ -100,9 +115,15 @@ func (c *Client) fetch(ctx context.Context, number string) (result model.Accrual
 	case http.StatusNoContent:
 		return model.AccrualResult{}, model.ErrAccrualNotRegistered
 	case http.StatusTooManyRequests:
-		return model.AccrualResult{}, &model.RateLimitError{RetryAfter: c.retryAfter(response.Header.Get("Retry-After"))}
+		retryAfter := c.retryAfter(response.Header.Get("Retry-After"))
+		c.gate.Pause(retryAfter)
+		return model.AccrualResult{}, &RateLimitError{RetryAfter: retryAfter}
 	case http.StatusOK:
 	default:
+		if response.StatusCode >= 500 && response.StatusCode <= 599 {
+			return model.AccrualResult{}, errors.Join(model.ErrAccrualUnavailable, model.ErrAccrualServerError)
+		}
+
 		return model.AccrualResult{}, model.ErrAccrualUnavailable
 	}
 
@@ -160,14 +181,24 @@ func (c *Client) retryAfter(raw string) time.Duration {
 
 	for _, digit := range raw {
 		if digit < '0' || digit > '9' {
-			return accrualRateLimitFallback
+			return c.invalidRetryAfter(raw)
 		}
 	}
 
 	seconds, err := strconv.ParseUint(raw, 10, 64)
 	if err != nil || seconds > uint64(math.MaxInt64/int64(time.Second)) {
-		return accrualRateLimitFallback
+		return c.invalidRetryAfter(raw)
 	}
 
 	return time.Duration(seconds) * time.Second
+}
+
+func (c *Client) invalidRetryAfter(raw string) time.Duration {
+	c.logger.Warn(
+		"invalid accrual Retry-After header; using fallback",
+		zap.String("retry_after", raw),
+		zap.Duration("fallback", accrualRateLimitFallback),
+	)
+
+	return accrualRateLimitFallback
 }

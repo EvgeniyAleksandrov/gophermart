@@ -111,8 +111,16 @@ func TestUploadOrderInput(t *testing.T) {
 			body: "0",
 			code: http.StatusAccepted,
 		},
-		"no 64KiB limit": {
-			body: "1" + strings.Repeat("0", 65536) + "8",
+		"body at 64KiB limit": {
+			body: strings.Repeat(" ", 65534) + "18",
+			code: http.StatusAccepted,
+		},
+		"body over 64KiB limit": {
+			body: strings.Repeat(" ", 65535) + "18",
+			code: http.StatusBadRequest,
+		},
+		"long valid number under limit": {
+			body: "1" + strings.Repeat("0", 65533) + "9",
 			code: http.StatusAccepted,
 		},
 		"empty": {
@@ -144,10 +152,8 @@ func TestUploadOrderInput(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			storage := mock.NewMockDBStorage(gomock.NewController(t))
 			if tc.code == http.StatusAccepted {
-				check := storage.EXPECT().UserExists(gomock.Any(), int64(7)).Return(true, nil)
 				storage.EXPECT().AddOrder(gomock.Any(), int64(7), strings.TrimSpace(tc.body)).
-					Return(true, nil).
-					After(check)
+					Return(true, nil)
 			}
 
 			svc := service.NewOrder(storage, service.NewOrderNumberValidator())
@@ -246,8 +252,8 @@ func TestUploadOrderContext(t *testing.T) {
 			storage := mock.NewMockDBStorage(gomock.NewController(t))
 			var operation context.Context
 			before := time.Now()
-			check := storage.EXPECT().UserExists(gomock.Any(), int64(7)).
-				DoAndReturn(func(ctx context.Context, id int64) (bool, error) {
+			storage.EXPECT().AddOrder(gomock.Any(), int64(7), "18").
+				DoAndReturn(func(ctx context.Context, id int64, number string) (bool, error) {
 					operation = ctx
 					deadline, ok := ctx.Deadline()
 					require.True(t, ok)
@@ -268,13 +274,6 @@ func TestUploadOrderContext(t *testing.T) {
 
 					return true, nil
 				})
-			if !tc.canceled {
-				storage.EXPECT().AddOrder(gomock.Any(), int64(7), "18").
-					DoAndReturn(func(ctx context.Context, id int64, number string) (bool, error) {
-						require.Equal(t, operation, ctx)
-						return true, nil
-					}).After(check)
-			}
 
 			rec := httptest.NewRecorder()
 			handler.NewUploadOrder(

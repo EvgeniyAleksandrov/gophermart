@@ -10,6 +10,36 @@ import (
 	"github.com/EvgeniyAleksandrov/gophermart/internal/model"
 )
 
+const (
+	lockAccrualBalanceQuery = `
+	SELECT current
+	FROM public.gophermart_balances
+	WHERE user_id = $1
+	FOR UPDATE`
+
+	accrualUserExistsQuery = `
+	SELECT EXISTS (
+		SELECT 1
+		FROM public.gophermart_users
+		WHERE id = $1
+	)`
+
+	lockAccrualOrderQuery = `
+	SELECT user_id, number, status
+	FROM public.gophermart_orders
+	WHERE id = $1 FOR UPDATE`
+
+	creditBalanceQuery = `
+	UPDATE public.gophermart_balances
+	SET current = $1
+	WHERE user_id = $2`
+
+	updateAccruedOrderQuery = `
+	UPDATE public.gophermart_orders
+	SET status = $1, accrual = $2
+	WHERE id = $3`
+)
+
 func (s *DBStorage) ApplyAccrual(
 	ctx context.Context,
 	orderID, userID int64,
@@ -39,14 +69,14 @@ func (s *DBStorage) applyAccrual(
 	var current int64
 	err = tx.QueryRowContext(
 		ctx,
-		`SELECT current FROM public.gophermart_balances WHERE user_id = $1 FOR UPDATE`,
+		lockAccrualBalanceQuery,
 		userID,
 	).Scan(&current)
 	if errors.Is(err, sql.ErrNoRows) {
 		var exists bool
 		if err := tx.QueryRowContext(
 			ctx,
-			`SELECT EXISTS (SELECT 1 FROM public.gophermart_users WHERE id = $1)`,
+			accrualUserExistsQuery,
 			userID,
 		).Scan(&exists); err != nil {
 			return fmt.Errorf("check accrual user: %w", err)
@@ -68,7 +98,7 @@ func (s *DBStorage) applyAccrual(
 	var status model.OrderStatus
 	err = tx.QueryRowContext(
 		ctx,
-		`SELECT user_id, number, status FROM public.gophermart_orders WHERE id = $1 FOR UPDATE`,
+		lockAccrualOrderQuery,
 		orderID,
 	).Scan(&ownerID, &number, &status)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -102,7 +132,7 @@ func (s *DBStorage) applyAccrual(
 		next, amount = model.OrderStatusProcessed, result.Accrual
 		if _, err := tx.ExecContext(
 			ctx,
-			`UPDATE public.gophermart_balances SET current = $1 WHERE user_id = $2`,
+			creditBalanceQuery,
 			current+result.Accrual,
 			userID,
 		); err != nil {
@@ -114,7 +144,7 @@ func (s *DBStorage) applyAccrual(
 
 	if _, err := tx.ExecContext(
 		ctx,
-		`UPDATE public.gophermart_orders SET status = $1, accrual = $2 WHERE id = $3`,
+		updateAccruedOrderQuery,
 		next,
 		amount,
 		orderID,

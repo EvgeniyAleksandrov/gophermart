@@ -10,6 +10,36 @@ import (
 	"github.com/EvgeniyAleksandrov/gophermart/internal/model"
 )
 
+const (
+	lockWithdrawalBalanceQuery = `
+	SELECT current, withdrawn
+	FROM public.gophermart_balances
+	WHERE user_id = $1 FOR UPDATE`
+
+	withdrawalUserExistsQuery = `SELECT EXISTS (SELECT 1 FROM public.gophermart_users WHERE id = $1)`
+	insertWithdrawalQuery     = `
+	INSERT INTO public.gophermart_withdrawals (user_id, order_number, sum)
+	VALUES ($1, $2, $3) ON CONFLICT (order_number) DO NOTHING RETURNING id`
+
+	debitBalanceQuery = `
+	UPDATE public.gophermart_balances
+	SET current = current - $2, withdrawn = withdrawn + $2
+	WHERE user_id = $1`
+
+	selectExistingWithdrawalQuery = `
+	SELECT user_id, sum
+	FROM public.gophermart_withdrawals
+	WHERE order_number = $1`
+
+	listWithdrawalsByUserQuery = `
+	SELECT w.id, w.user_id, w.order_number, w.sum, w.processed_at
+	FROM public.gophermart_users AS u
+	LEFT JOIN public.gophermart_withdrawals AS w
+	    ON w.user_id = u.id
+	WHERE u.id = $1
+	ORDER BY w.processed_at DESC, w.id DESC`
+)
+
 func (s *DBStorage) Withdraw(ctx context.Context, userID int64, number string, sum int64) error {
 	if sum <= 0 {
 		return model.ErrInvalidWithdrawalAmount
@@ -35,14 +65,14 @@ func (s *DBStorage) withdraw(ctx context.Context, userID int64, number string, s
 	var current, withdrawn int64
 	err = tx.QueryRowContext(
 		ctx,
-		`SELECT current, withdrawn FROM public.gophermart_balances WHERE user_id = $1 FOR UPDATE`,
+		lockWithdrawalBalanceQuery,
 		userID,
 	).Scan(&current, &withdrawn)
 	if errors.Is(err, sql.ErrNoRows) {
 		var exists bool
 		if err := tx.QueryRowContext(
 			ctx,
-			`SELECT EXISTS (SELECT 1 FROM public.gophermart_users WHERE id = $1)`,
+			withdrawalUserExistsQuery,
 			userID,
 		).Scan(&exists); err != nil {
 			return fmt.Errorf("check withdrawal user: %w", err)
@@ -64,9 +94,12 @@ func (s *DBStorage) withdraw(ctx context.Context, userID int64, number string, s
 		return err
 	}
 
+	if current < sum {
+		return model.ErrInsufficientFunds
+	}
+
 	var id int64
-	err = tx.QueryRowContext(ctx, `INSERT INTO public.gophermart_withdrawals (user_id, order_number, sum)
- VALUES ($1, $2, $3) ON CONFLICT (order_number) DO NOTHING RETURNING id`, userID, number, sum).Scan(&id)
+	err = tx.QueryRowContext(ctx, insertWithdrawalQuery, userID, number, sum).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		// A fresh statement snapshot sees the winner of the competing insertion.
 		return s.checkExistingWithdrawal(ctx, tx, userID, number, sum)
@@ -76,16 +109,11 @@ func (s *DBStorage) withdraw(ctx context.Context, userID int64, number string, s
 		return fmt.Errorf("insert withdrawal: %w", err)
 	}
 
-	if current < sum {
-		return model.ErrInsufficientFunds
-	}
-
 	if withdrawn > math.MaxInt64-sum {
 		return errors.New("withdraw points: withdrawn overflow")
 	}
 
-	result, err := tx.ExecContext(ctx, `UPDATE public.gophermart_balances
- SET current = current - $2, withdrawn = withdrawn + $2 WHERE user_id = $1`, userID, sum)
+	result, err := tx.ExecContext(ctx, debitBalanceQuery, userID, sum)
 	if err != nil {
 		return fmt.Errorf("debit balance: %w", err)
 	}
@@ -116,7 +144,7 @@ func (s *DBStorage) checkExistingWithdrawal(
 	var ownerID, existingSum int64
 	err := tx.QueryRowContext(
 		ctx,
-		`SELECT user_id, sum FROM public.gophermart_withdrawals WHERE order_number = $1`,
+		selectExistingWithdrawalQuery,
 		number,
 	).Scan(&ownerID, &existingSum)
 	if err != nil {
@@ -148,8 +176,7 @@ func (s *DBStorage) listWithdrawalsByUser(
 	ctx context.Context,
 	userID int64,
 ) (result []model.Withdrawal, err error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, user_id, order_number, sum, processed_at
- FROM public.gophermart_withdrawals WHERE user_id = $1 ORDER BY processed_at DESC, id DESC`, userID)
+	rows, err := s.db.QueryContext(ctx, listWithdrawalsByUserQuery, userID)
 	if err != nil {
 		return nil, fmt.Errorf("list withdrawals: %w", err)
 	}
@@ -165,24 +192,40 @@ func (s *DBStorage) listWithdrawalsByUser(
 	}()
 
 	var withdrawals []model.Withdrawal
+	rowSeen := false
 
 	for rows.Next() {
-		var withdrawal model.Withdrawal
-		if err := rows.Scan(
-			&withdrawal.ID,
-			&withdrawal.UserID,
-			&withdrawal.OrderNumber,
-			&withdrawal.Sum,
-			&withdrawal.ProcessedAt,
-		); err != nil {
+		rowSeen = true
+
+		var id, ownerID, sum sql.NullInt64
+		var orderNumber sql.NullString
+		var processedAt sql.NullTime
+		if err := rows.Scan(&id, &ownerID, &orderNumber, &sum, &processedAt); err != nil {
 			return nil, fmt.Errorf("scan withdrawal: %w", err)
 		}
 
-		withdrawals = append(withdrawals, withdrawal)
+		if !id.Valid {
+			continue
+		}
+		if !ownerID.Valid || !orderNumber.Valid || !sum.Valid || !processedAt.Valid {
+			return nil, errors.New("scan withdrawal: unexpected null field")
+		}
+
+		withdrawals = append(withdrawals, model.Withdrawal{
+			ID:          id.Int64,
+			UserID:      ownerID.Int64,
+			OrderNumber: orderNumber.String,
+			Sum:         sum.Int64,
+			ProcessedAt: processedAt.Time,
+		})
 	}
 
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read withdrawals: %w", err)
+	}
+
+	if !rowSeen {
+		return nil, model.ErrUserNotFound
 	}
 
 	return withdrawals, nil

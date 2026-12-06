@@ -19,8 +19,6 @@ func TestOrderUpload(t *testing.T) {
 		raw           string
 		number        string
 		validationErr error
-		exists        bool
-		existsErr     error
 		created       bool
 		addErr        error
 		wantErr       error
@@ -29,14 +27,12 @@ func TestOrderUpload(t *testing.T) {
 			userID:  7,
 			raw:     " \t18\r\n",
 			number:  "18",
-			exists:  true,
 			created: true,
 		},
 		"repeat": {
 			userID: 7,
 			raw:    "18",
 			number: "18",
-			exists: true,
 		},
 		"invalid": {
 			userID:        7,
@@ -62,36 +58,20 @@ func TestOrderUpload(t *testing.T) {
 			userID:  7,
 			raw:     "18",
 			number:  "18",
+			addErr:  model.ErrUserNotFound,
 			wantErr: model.ErrUserNotFound,
-		},
-		"existence failure": {
-			userID:    7,
-			raw:       "18",
-			number:    "18",
-			existsErr: storageErr,
-			wantErr:   storageErr,
 		},
 		"other owner": {
 			userID:  7,
 			raw:     "18",
 			number:  "18",
-			exists:  true,
 			addErr:  model.ErrOrderOwnedByAnotherUser,
 			wantErr: model.ErrOrderOwnedByAnotherUser,
-		},
-		"deleted before insert": {
-			userID:  7,
-			raw:     "18",
-			number:  "18",
-			exists:  true,
-			addErr:  model.ErrUserNotFound,
-			wantErr: model.ErrUserNotFound,
 		},
 		"insert failure": {
 			userID:  7,
 			raw:     "18",
 			number:  "18",
-			exists:  true,
 			addErr:  storageErr,
 			wantErr: storageErr,
 		},
@@ -109,12 +89,8 @@ func TestOrderUpload(t *testing.T) {
 			if tc.userID > 0 {
 				calls = append(calls, validator.EXPECT().Validate(tc.number).Return(tc.validationErr))
 				if tc.validationErr == nil {
-					calls = append(calls, storage.EXPECT().UserExists(ctx, tc.userID).
-						Return(tc.exists, tc.existsErr))
-					if tc.exists && tc.existsErr == nil {
-						calls = append(calls, storage.EXPECT().AddOrder(ctx, tc.userID, tc.number).
-							Return(tc.created, tc.addErr))
-					}
+					calls = append(calls, storage.EXPECT().AddOrder(ctx, tc.userID, tc.number).
+						Return(tc.created, tc.addErr))
 				}
 			}
 
@@ -131,21 +107,17 @@ func TestOrderList(t *testing.T) {
 	storageErr := errors.New("storage failure")
 	orders := []model.Order{{Number: "18"}, {Number: "0"}}
 	tests := map[string]struct {
-		userID    int64
-		exists    bool
-		existsErr error
-		orders    []model.Order
-		listErr   error
-		wantErr   error
+		userID  int64
+		orders  []model.Order
+		listErr error
+		wantErr error
 	}{
 		"success": {
 			userID: 7,
-			exists: true,
 			orders: orders,
 		},
 		"empty": {
 			userID: 7,
-			exists: true,
 		},
 		"zero": {
 			wantErr: model.ErrUserNotFound,
@@ -156,16 +128,11 @@ func TestOrderList(t *testing.T) {
 		},
 		"missing": {
 			userID:  7,
+			listErr: model.ErrUserNotFound,
 			wantErr: model.ErrUserNotFound,
-		},
-		"existence error": {
-			userID:    7,
-			existsErr: storageErr,
-			wantErr:   storageErr,
 		},
 		"list error discards partial data": {
 			userID:  7,
-			exists:  true,
 			orders:  orders,
 			listErr: storageErr,
 			wantErr: storageErr,
@@ -180,11 +147,7 @@ func TestOrderList(t *testing.T) {
 			defer cancel()
 
 			if tc.userID > 0 {
-				check := storage.EXPECT().UserExists(ctx, tc.userID).Return(tc.exists, tc.existsErr)
-				if tc.exists && tc.existsErr == nil {
-					storage.EXPECT().ListOrdersByUser(ctx, tc.userID).Return(tc.orders, tc.listErr).
-						After(check)
-				}
+				storage.EXPECT().ListOrdersByUser(ctx, tc.userID).Return(tc.orders, tc.listErr)
 			}
 
 			got, err := service.NewOrder(storage, service.NewOrderNumberValidator()).List(ctx, tc.userID)
@@ -204,7 +167,7 @@ func TestOrderPreservesCancellation(t *testing.T) {
 	storage := mock.NewMockDBStorage(ctrl)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	storage.EXPECT().UserExists(ctx, int64(7)).Return(false, context.Canceled)
+	storage.EXPECT().AddOrder(ctx, int64(7), "18").Return(false, context.Canceled)
 	_, err := service.NewOrder(storage, service.NewOrderNumberValidator()).Upload(ctx, 7, "18")
 	require.ErrorIs(t, err, context.Canceled)
 }
