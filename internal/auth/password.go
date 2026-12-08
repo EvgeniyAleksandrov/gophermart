@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"golang.org/x/crypto/argon2"
@@ -17,7 +18,6 @@ const (
 	passwordThreads    = 1
 	passwordSaltLength = 16
 	passwordKeyLength  = 32
-	passwordHashLength = 97
 )
 
 type PasswordHasher struct {
@@ -40,15 +40,15 @@ func (h *PasswordHasher) Hash(password string) string {
 }
 
 func (h *PasswordHasher) Matches(password, hash string) bool {
-	if len(hash) != passwordHashLength {
-		return false
-	}
-
 	parts := strings.Split(hash, "$")
 
 	if len(parts) != 6 || parts[0] != "" || parts[1] != "argon2id" ||
-		parts[2] != fmt.Sprintf("v=%d", argon2.Version) ||
-		parts[3] != fmt.Sprintf("m=%d,t=%d,p=%d", passwordMemory, passwordTime, passwordThreads) {
+		parts[2] != fmt.Sprintf("v=%d", argon2.Version) {
+		return false
+	}
+
+	memory, time, threads, ok := parsePasswordParameters(parts[3])
+	if !ok {
 		return false
 	}
 
@@ -62,7 +62,42 @@ func (h *PasswordHasher) Matches(password, hash string) bool {
 		return false
 	}
 
-	candidate := argon2.IDKey([]byte(password), salt, passwordTime, passwordMemory, passwordThreads, passwordKeyLength)
+	candidate := argon2.IDKey([]byte(password), salt, time, memory, threads, passwordKeyLength)
 
 	return subtle.ConstantTimeCompare(candidate, key) == 1
+}
+
+func parsePasswordParameters(parameters string) (uint32, uint32, uint8, bool) {
+	parts := strings.Split(parameters, ",")
+	if len(parts) != 3 {
+		return 0, 0, 0, false
+	}
+
+	memoryPart, ok := strings.CutPrefix(parts[0], "m=")
+	if !ok {
+		return 0, 0, 0, false
+	}
+	timePart, ok := strings.CutPrefix(parts[1], "t=")
+	if !ok {
+		return 0, 0, 0, false
+	}
+	threadsPart, ok := strings.CutPrefix(parts[2], "p=")
+	if !ok {
+		return 0, 0, 0, false
+	}
+
+	memory, err := strconv.ParseUint(memoryPart, 10, 32)
+	if err != nil || memory == 0 {
+		return 0, 0, 0, false
+	}
+	time, err := strconv.ParseUint(timePart, 10, 32)
+	if err != nil || time == 0 {
+		return 0, 0, 0, false
+	}
+	threads, err := strconv.ParseUint(threadsPart, 10, 8)
+	if err != nil || threads == 0 {
+		return 0, 0, 0, false
+	}
+
+	return uint32(memory), uint32(time), uint8(threads), true
 }

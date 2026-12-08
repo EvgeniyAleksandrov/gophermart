@@ -62,7 +62,7 @@ func (w *Accrual) pass(ctx context.Context) error {
 
 	passCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	jobs := make(chan model.Order)
+	jobs := make(chan model.Order, accrualWorkerCount)
 	failures := make(chan error, 1)
 
 	workers := w.startWorkers(passCtx, jobs, failures, cancel)

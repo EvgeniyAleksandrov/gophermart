@@ -2,6 +2,7 @@ package auth_test
 
 import (
 	"encoding/base64"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -85,6 +86,25 @@ func TestPasswordHasherFormat(t *testing.T) {
 	require.True(t, hasher.Matches("password", second))
 }
 
+func TestPasswordHasherMatchesHashWithPreviousParameters(t *testing.T) {
+	const (
+		password = "password"
+		memory   = 8 * 1024
+		time     = 1
+		threads  = 2
+	)
+
+	salt := []byte("0123456789abcdef")
+	key := argon2.IDKey([]byte(password), salt, time, memory, threads, 32)
+	hash := fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s",
+		argon2.Version, memory, time, threads,
+		base64.RawStdEncoding.EncodeToString(salt), base64.RawStdEncoding.EncodeToString(key))
+
+	hasher := auth.NewPasswordHasher()
+	require.True(t, hasher.Matches(password, hash))
+	require.False(t, hasher.Matches("other", hash))
+}
+
 func TestPasswordHasherRejectsInvalidHashes(t *testing.T) {
 	hasher := auth.NewPasswordHasher()
 	hash := hasher.Hash("password")
@@ -107,11 +127,41 @@ func TestPasswordHasherRejectsInvalidHashes(t *testing.T) {
 		"memory": {
 			hash: strings.Replace(hash, "19456", "99999", 1),
 		},
+		"missing parameter": {
+			hash: strings.Replace(hash, "m=19456,t=2,p=1", "t=2,p=1", 1),
+		},
+		"missing parameter prefix": {
+			hash: strings.Replace(hash, "m=19456", "19456", 1),
+		},
+		"non-numeric memory": {
+			hash: strings.Replace(hash, "m=19456", "m=abc", 1),
+		},
+		"non-numeric iterations": {
+			hash: strings.Replace(hash, "t=2", "t=abc", 1),
+		},
+		"non-numeric parallelism": {
+			hash: strings.Replace(hash, "p=1", "p=abc", 1),
+		},
+		"zero memory": {
+			hash: strings.Replace(hash, "m=19456", "m=0", 1),
+		},
 		"zero iterations": {
 			hash: strings.Replace(hash, "t=2", "t=0", 1),
 		},
 		"zero parallelism": {
 			hash: strings.Replace(hash, "p=1", "p=0", 1),
+		},
+		"memory overflow": {
+			hash: strings.Replace(hash, "m=19456", "m=4294967296", 1),
+		},
+		"iterations overflow": {
+			hash: strings.Replace(hash, "t=2", "t=4294967296", 1),
+		},
+		"parallelism overflow": {
+			hash: strings.Replace(hash, "p=1", "p=256", 1),
+		},
+		"extra parameter": {
+			hash: strings.Replace(hash, "m=19456,t=2,p=1", "m=19456,t=2,p=1,x=1", 1),
 		},
 		"invalid salt": {
 			hash: strings.Replace(hash, parts[4], strings.Repeat("!", 22), 1),
